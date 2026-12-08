@@ -11,6 +11,7 @@
     "db:seed": "node scripts/seed-db.js",
     "db:reset": "node scripts/seed-db.js --reset",
     "db:clear": "node scripts/clear-db.js",
+    "logs:clear": "node scripts/clear-logs.js",
     "health": "node scripts/health-check.js",
     "smoke": "node scripts/smoke-test.js",
     "pipeline": "node scripts/run-pipeline.js",

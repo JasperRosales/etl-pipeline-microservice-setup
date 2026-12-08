@@ -34,6 +34,7 @@ const { createData, RANGES } = require("./tui/data");
 const { servicesView } = require("./tui/view-services");
 const { batchesView, checksView, salesView } = require("./tui/view-data");
 const { reviewerName, review } = require("./lib/review");
+const logs = require("./lib/logs");
 const { createLayout, TABS } = require("./tui/layout");
 
 const { c, ESC } = t;
@@ -337,6 +338,17 @@ async function serviceKey(key, name) {
       break;
     case "e":
       runJob("db seed", ["scripts/seed-db.js"]);
+      break;
+    case "L":
+      state.confirm = {
+        text: `Clear the service logs (.out.log, .err.log, .jsonl in ${path.relative(ROOT, config.logDir) || config.logDir})? y/n`,
+        yes: () => {
+          if (state.job && !state.job.proc) state.job = null;
+          state.out = "log";
+          state.scroll = 0;
+          state.msg = logs.summary(logs.clearLogs(config.logDir), config.logDir);
+        },
+      };
       break;
     case "d":
       state.confirm = {
