@@ -141,6 +141,22 @@ const events = (file) =>
     ? fs.readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
     : [];
 
+// Waits until the log has `event` (the scheduler ticks every second, but a
+// busy machine running the other test files can delay the first tick), then
+// one more tick so a downstream call would have happened too.
+async function waitForEvent(file, event, ms = 10000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const found = events(file).filter((e) => e.event === event);
+    if (found.length) {
+      await new Promise((r) => setTimeout(r, 1500));
+      return events(file).filter((e) => e.event === event);
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return [];
+}
+
 test("the scheduler stops at a blocked extract: nothing downstream is called or logged", async (t) => {
   const logDir = tempDir("etl-test-gate-logs-");
   const extractor = await startService("extractor", { CSV_PATH: csvFile([ok(1), bad(2), bad(3)]), LOG_DIR: logDir });
@@ -158,9 +174,8 @@ test("the scheduler stops at a blocked extract: nothing downstream is called or 
   });
   t.after(scheduler.stop);
 
-  await new Promise((r) => setTimeout(r, 2500));
+  const blocked = await waitForEvent(path.join(logDir, "extractor.jsonl"), "extract_blocked");
   assert.deepEqual(down.calls, [], "the transformer, loader and notifier were never called");
-  const blocked = events(path.join(logDir, "extractor.jsonl")).filter((e) => e.event === "extract_blocked");
   assert.ok(blocked.length >= 1, "the extractor logged the block");
   assert.equal(blocked[0].code, "too_many_bad_rows");
   assert.equal(blocked[0].file, "t.csv");
@@ -194,9 +209,8 @@ test("an already loaded CSV stops at the extractor as DUPLICATE: nothing downstr
   });
   t.after(scheduler.stop);
 
-  await new Promise((r) => setTimeout(r, 2500));
+  const dup = await waitForEvent(path.join(logDir, "extractor.jsonl"), "extract_duplicate");
   assert.deepEqual(down.calls, []);
-  const dup = events(path.join(logDir, "extractor.jsonl")).filter((e) => e.event === "extract_duplicate");
   assert.ok(dup.length >= 1);
   assert.deepEqual([dup[0].loaded, dup[0].rejected, dup[0].duplicate, dup[0].earlier], [0, 0, 20, "SUCCESS"]);
 
