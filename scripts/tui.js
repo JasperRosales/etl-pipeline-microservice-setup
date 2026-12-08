@@ -338,6 +338,12 @@ async function serviceKey(key, name) {
     case "e":
       runJob("db seed", ["scripts/seed-db.js"]);
       break;
+    case "d":
+      state.confirm = {
+        text: `Clear the warehouse (${path.relative(ROOT, config.dbPath)})? Every loaded sale, batch and audit row is deleted. y/n`,
+        yes: () => runJob("db clear", ["scripts/clear-db.js", "--yes"]),
+      };
+      break;
   }
 }
 

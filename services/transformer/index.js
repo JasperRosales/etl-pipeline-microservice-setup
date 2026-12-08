@@ -15,10 +15,17 @@
 
 "use strict";
 
+const path = require("path");
 const { start } = require("../shared/app");
 const { RUN_ID_RE } = require("../shared/ids");
 const { transformHandover } = require("./handover");
 const { writeQuarantine } = require("./quarantine");
+
+// Project-relative when the file is inside the project (logs/quarantine/...).
+function shortPath(root, file) {
+  const rel = path.relative(root, file);
+  return rel.startsWith("..") || path.isAbsolute(rel) ? file : rel;
+}
 
 // Matches the extractor's CSV row limit; a bigger batch is a client bug.
 const MAX_BATCH = 5_000;
@@ -63,6 +70,10 @@ start("transformer", (app, ctx) => {
       log.error("quarantine_failed", { batch_id: run.batch_id, message: err.message });
     }
 
+    // Rejected rows are counted by reason; the rows themselves are in the
+    // quarantine file. failed_checks lists only checks that did not pass.
+    const reasons = {};
+    for (const r of run.rejected) reasons[r.reason] = (reasons[r.reason] || 0) + 1;
     log.info("transform", {
       run_id: run.transformation_run_id,
       parent_run_id: run.parent_run_id,
@@ -71,10 +82,10 @@ start("transformer", (app, ctx) => {
       rows_in: run.rows_in,
       rows_out: run.rows_out,
       rejected: run.rejected.length,
-      rules_applied: run.rules_applied,
-      failed_checks: run.validation.filter((c) => c.result !== "PASS").map((c) => c.check),
+      reasons,
+      failed_checks: run.validation.filter((c) => c.result !== "PASS").map((c) => `${c.check} ${c.result}`),
+      quarantine: quarantine ? shortPath(config.projectRoot, quarantine) : undefined,
       duration_ms: run.duration_ms,
-      quarantine,
     });
 
     res.json(run);

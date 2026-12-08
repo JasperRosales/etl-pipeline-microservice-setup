@@ -1,31 +1,47 @@
-// Structured JSON-lines logging for every service (Issue 7, Day 7).
+// Structured logging for every service (Issue 7, Day 7), in two forms:
 //
-// Each service gets one file per run stream: logs/<service>.jsonl with one
-// JSON object per line, mirrored to the console so the .out.log / .err.log
-// capture from start-etl.ps1 stays useful for a quick look.
+//   logs/<service>.jsonl   one JSON object per line, for tools and the TUI
+//   console                one readable line per event (log-format.js), which
+//                          start-etl.ps1 and the TUI capture in <service>.out.log
 //
 //   const log = createLogger("loader", config.logDir);
-//   log.info("load", { run_id, inserted, skipped_duplicates });
-//   log.error("load_failed", { run_id, message: err.message });
+//   log.info("load", { run_id, batch_id, status, inserted });
+//   log.error("load_failed", { message: err.message });
 //
-// Logging must never take a service down: file write failures are swallowed.
+// Fields with no information (undefined, null, [] and {}) are left out, so
+// each line carries only what happened. Logging must never take a service
+// down: file write failures are swallowed.
 
 "use strict";
 
 const fs = require("fs");
 const path = require("path");
+const { formatEvent } = require("./log-format");
+
+function isEmpty(v) {
+  if (v === undefined || v === null) return true;
+  if (Array.isArray(v)) return v.length === 0;
+  return typeof v === "object" && Object.keys(v).length === 0;
+}
+
+function compact(fields) {
+  const out = {};
+  for (const [k, v] of Object.entries(fields || {})) if (!isEmpty(v)) out[k] = v;
+  return out;
+}
 
 function createLogger(serviceName, logDir) {
   fs.mkdirSync(logDir, { recursive: true });
   const file = path.join(logDir, `${serviceName}.jsonl`);
 
   function write(level, event, fields) {
-    const line = JSON.stringify({ ts: new Date().toISOString(), service: serviceName, level, event, ...fields });
+    const entry = { ts: new Date().toISOString(), service: serviceName, level, event, ...compact(fields) };
     try {
-      fs.appendFileSync(file, line + "\n");
+      fs.appendFileSync(file, JSON.stringify(entry) + "\n");
     } catch {
       // Never fail a request because the log file could not be written.
     }
+    const line = formatEvent(entry);
     if (level === "error") console.error(line);
     else console.log(line);
   }
@@ -38,4 +54,4 @@ function createLogger(serviceName, logDir) {
   };
 }
 
-module.exports = { createLogger };
+module.exports = { createLogger, compact };

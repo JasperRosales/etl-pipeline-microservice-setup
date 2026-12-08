@@ -15,11 +15,14 @@
 // - Each row gets `row`: its position in the sheet with the header as row 1,
 //   unless the file has its own `row` column.
 //
-// File-level checks (any failure fails the whole extract):
+// File-level checks (any failure rejects the whole file; the error has
+// code "bad_file", and gate.js turns it into a REJECTED batch):
 //   - the header has every REQUIRED_COLUMNS entry, no blank names, no duplicates
 //   - the file is not over MAX_FILE_BYTES and has at most MAX_ROWS data rows
 //     (the extract response has to fit the 5 MB request limit downstream)
-//   - no unterminated quoted field
+//   - no unterminated quoted field, and the text is valid UTF-8
+// A missing or unreadable file throws a plain error instead: that is an
+// outage, not bad data.
 // Row-level check: a row whose cell count differs from the header's (usually
 // an unquoted comma shifting every later column) is not mapped, because its
 // values would land in the wrong fields. It is returned in `rejected` as
@@ -33,6 +36,13 @@ const fs = require("fs");
 const REQUIRED_COLUMNS = ["id", "timestamp", "amount", "currency"];
 const MAX_ROWS = 5_000;
 const MAX_FILE_BYTES = 1.5 * 1024 * 1024;
+
+// A problem with the file's content, as opposed to a file that cannot be read.
+function badFile(message) {
+  const err = new Error(message);
+  err.code = "bad_file";
+  return err;
+}
 
 // Splits CSV text into an array of records (arrays of strings).
 function parseCsv(text) {
@@ -75,7 +85,7 @@ function parseCsv(text) {
     }
     i++;
   }
-  if (quoted) throw new Error("CSV has an unterminated quoted field");
+  if (quoted) throw badFile("CSV has an unterminated quoted field");
   if (field !== "" || record.length > 0) {
     record.push(field);
     records.push(record);
@@ -100,9 +110,9 @@ function csvToRows(text) {
   if (!header) return { rows: [], rejected: [] };
   const names = header.map((h) => h.trim());
   const problem = headerProblem(names);
-  if (problem) throw new Error(problem);
+  if (problem) throw badFile(problem);
   if (records.length > MAX_ROWS) {
-    throw new Error(`CSV has ${records.length} data rows; the limit is ${MAX_ROWS}. Archive older rows to a separate file.`);
+    throw badFile(`CSV has ${records.length} data rows; the limit is ${MAX_ROWS}. Archive older rows to a separate file.`);
   }
 
   const rows = [];
@@ -148,7 +158,7 @@ function readCsvRows(file) {
   }
   if (!stat.isFile()) throw new Error(`CSV path is not a file: ${file}`);
   if (stat.size > MAX_FILE_BYTES) {
-    throw new Error(`CSV file is ${stat.size} bytes; the limit is ${MAX_FILE_BYTES}. Archive older rows to a separate file.`);
+    throw badFile(`CSV file is ${stat.size} bytes; the limit is ${MAX_FILE_BYTES}. Archive older rows to a separate file.`);
   }
   let text;
   try {
@@ -156,7 +166,7 @@ function readCsvRows(file) {
   } catch (err) {
     throw new Error(`cannot read CSV file ${file}: ${err.message}`);
   }
-  if (text.includes("\uFFFD")) throw new Error(`CSV file ${file} is not valid UTF-8; save it as "CSV UTF-8"`);
+  if (text.includes("\uFFFD")) throw badFile(`CSV file is not valid UTF-8; save it as "CSV UTF-8"`);
   // checksum identifies this exact file content; it feeds the batch ID.
   const checksum = crypto.createHash("sha256").update(text).digest("hex");
   return { ...csvToRows(text), checksum };

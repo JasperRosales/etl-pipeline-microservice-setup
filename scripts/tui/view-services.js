@@ -5,6 +5,7 @@
 
 const path = require("path");
 const { c, ANSI, accent, box, tail, wrap, short, spin, fmtUptime, ago, status } = require("./term");
+const { formatEvent } = require("../../services/shared/log-format");
 
 const shortBatch = (id) => (id ? `…${String(id).slice(-6)}` : "");
 
@@ -12,9 +13,13 @@ const shortBatch = (id) => (id ? `…${String(id).slice(-6)}` : "");
 // indicator: what it produced the last time it was called.
 const INDICATORS = {
   extract: (e) => `${e.rows} rows${e.rejected ? ` · ${c.yellow(`${e.rejected} rej`)}` : ""} · batch ${shortBatch(e.batch_id)}`,
+  extract_blocked: (e) => c.red(`✗ blocked: ${short(e.reason || e.code || "", 30)}`),
   extract_failed: (e) => c.red(`✗ cannot read source: ${short(e.message || "", 24)}`),
   transform: (e) => `${e.rows_in}→${e.rows_out}${e.rejected ? ` · ${c.yellow(`${e.rejected} rej`)}` : ""} · ${status(e.status)}`,
-  load: (e) => `${status(e.status)} +${e.inserted} ~${e.updated} =${e.unchanged}${e.rejected ? ` · ${c.yellow(`${e.rejected} rej`)}` : ""} · ${e.duration_ms}ms`,
+  load: (e) =>
+    e.status === "SKIPPED"
+      ? c.dim(`= skipped, already loaded · batch ${shortBatch(e.batch_id)}`)
+      : `${status(e.status)}${e.status === "SUCCESS" ? ` +${e.inserted} ~${e.updated} =${e.unchanged}` : ""}${e.rejected ? ` · ${c.yellow(`${e.rejected} rej`)}` : ""}${e.duration_ms !== undefined ? ` · ${e.duration_ms}ms` : ""}`,
   load_approved: (e) => `${status(e.status)} approved · batch ${shortBatch(e.batch_id)}`,
   batch_rejected_by_reviewer: (e) => c.red(`✗ rejected by ${e.reviewed_by} · ${shortBatch(e.batch_id)}`),
   report: (e) => `${e.date}: ${e.transactions_count} sales`,
@@ -59,16 +64,14 @@ function indicator(logDir, name) {
   return `${text}${errText} ${c.dim(ago(found.ts))}`;
 }
 
+// .out.log lines are already readable (services/shared/log-format.js); drop
+// the date to save width. Lines from before that format are JSON: format them
+// the same way.
+const DATED = /^\d{4}-\d{2}-\d{2} (?=\d{2}:\d{2}:\d{2} )/;
 function prettyLog(line) {
-  if (!line.startsWith("{")) return line;
+  if (!line.startsWith("{")) return line.replace(DATED, "");
   try {
-    const { ts, level, event, service, ...rest } = JSON.parse(line);
-    const t = ts ? new Date(ts).toTimeString().slice(0, 8) : "";
-    const extra = Object.entries(rest)
-      .map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`)
-      .join(" ");
-    const lvl = level === "error" ? c.red("ERR") : level === "warn" ? c.yellow("WRN") : c.dim("inf");
-    return `${c.dim(t)} ${lvl} ${c.bold(event)} ${extra}`;
+    return formatEvent(JSON.parse(line), { withDate: false });
   } catch {
     return line;
   }
@@ -85,7 +88,8 @@ function outputLines(state, logDir, SERVICES, max, w) {
   const name = SERVICES[state.sel];
   const plain = (l) => prettyLog(l).replace(ANSI, "");
   const err = wrap(tail(path.join(logDir, `${name}.err.log`), max).map(plain), w).map(c.red);
-  const out = wrap(tail(path.join(logDir, `${name}.out.log`), max).map(plain), w);
+  const level = (l) => (/^\d{2}:\d{2}:\d{2} WARN /.test(l) ? c.yellow(l) : /^\d{2}:\d{2}:\d{2} ERROR/.test(l) ? c.red(l) : l);
+  const out = wrap(tail(path.join(logDir, `${name}.out.log`), max).map(plain), w).map(level);
   return [...out, ...err];
 }
 

@@ -41,7 +41,7 @@ function createLayout({ config, state, svc, data, reviewer: REVIEWER }) {
   }
 
   const KEYS = {
-    services: [["↑↓", "select"], ["s", "start"], ["x", "stop"], ["r", "restart"], ["a", "all on"], ["z", "all off"], ["l", "log/output"], ["j/k", "scroll"], ["h", "health"], ["t", "tests"], ["i", "db init"], ["e", "db seed"], ["b", "bad data"], ["v", "test csv"]],
+    services: [["↑↓", "select"], ["s", "start"], ["x", "stop"], ["r", "restart"], ["a", "all on"], ["z", "all off"], ["l", "log/output"], ["j/k", "scroll"], ["h", "health"], ["t", "tests"], ["i", "db init"], ["e", "db seed"], ["d", "db clear"], ["b", "bad data"], ["v", "test csv"]],
     batches: [["↑↓", "select"], ["⏎", "checks"], ["A", "approve"], ["R", "reject"]],
     checks: [["↑↓", "batch"], ["j/k", "scroll"]],
     sales: [["←→", "range"], ["j/k", "scroll"]],
@@ -52,7 +52,7 @@ function createLayout({ config, state, svc, data, reviewer: REVIEWER }) {
   // narrow terminal never splits a key from its label.
   const HELP = [
     ["Anywhere", [["1-4/Tab", "switch view"], ["p", "run the pipeline"], ["f", "force reload (same batch again: reruns change nothing)"], ["o", "open the web dashboard"], ["c", "cancel the running job"], ["?/Esc", "close help"], ["q", "quit (services keep running)"], ["Q", "stop services and quit"]]],
-    ["1 Services", [["↑↓", "select"], ["s", "start"], ["x", "stop"], ["r", "restart"], ["a", "start all"], ["z", "stop all"], ["l", "service log / job output"], ["j/k", "scroll"], ["h", "health check"], ["t", "tests"], ["i", "create database"], ["e", "seed database"], ["b", "run bad data"], ["v", "run the next test CSV"]]],
+    ["1 Services", [["↑↓", "select"], ["s", "start"], ["x", "stop"], ["r", "restart"], ["a", "start all"], ["z", "stop all"], ["l", "service log / job output"], ["j/k", "scroll"], ["h", "health check"], ["t", "tests"], ["i", "create database"], ["e", "seed database"], ["d", "clear database (asks first)"], ["b", "run bad data"], ["v", "run the next test CSV"]]],
     ["2 Batches", [["↑↓", "select"], ["Enter", "see its checks"], ["A", "approve a HELD batch (loads it now, warnings accepted)"], ["R", "reject a HELD or FAILED batch"]]],
     ["3 Checks", [["↑↓", "previous / next batch"], ["j/k", "scroll"]]],
     ["4 Sales", [["←→", "last 7 / 30 / 90 days / all data"], ["j/k", "scroll"]]],

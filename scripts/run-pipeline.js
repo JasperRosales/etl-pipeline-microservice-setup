@@ -16,12 +16,13 @@
 // { "cases": [ { "case", "expect", "transaction" } ] } where expect is the
 // rejection reason the transformer should give (null for a valid row); with
 // cases the run prints an expected-vs-actual table and exits 1 on a mismatch.
-// --csv reads another CSV with the extractor's own code (batch.js) instead of
+// --csv reads another CSV with the extractor's own code (gate.js) instead of
 // calling the extractor, so the test CSVs run without changing CSV_PATH.
 //
 // Steps: 1 health, 2 extract, 3 transform (Stage 2 decision), 4 load (pre-load
 // checks, per-table counts, post-load checks, Stage 3 decision), 5 notify,
-// 6 daily report, 7 activity. Exit code 1 when the batch FAILED or was
+// 6 daily report, 7 activity. A batch the extractor blocks stops after step 2.
+// Exit code 1 when the extractor blocked the batch, it FAILED or was
 // REJECTED, or a case did not match.
 
 "use strict";
@@ -141,9 +142,9 @@ async function extractStep() {
     return { cases: input.cases, extracted: { run_id: id, rows: input.transactions.length, rows_rejected: 0, transactions: input.transactions, rejected: [] } };
   }
   if (CSV) {
-    const { extractBatch } = require("../services/extractor/batch");
+    const { extractGated } = require("../services/extractor/gate");
     header(2, `Extractor: skipped, reading --csv ${CSV} locally`);
-    const extracted = extractBatch(path.resolve(process.cwd(), CSV), { since: SINCE });
+    const extracted = extractGated(path.resolve(process.cwd(), CSV), { since: SINCE, maxRejectRatio: config.maxRejectRatio });
     console.log(`  ${extracted.rows} rows mapped, ${extracted.rows_rejected} rejected by the CSV parser`);
     return { cases: null, extracted };
   }
@@ -178,6 +179,15 @@ async function main() {
     console.log(`  extraction run ${extracted.run_id}  status ${extracted.status}`);
     console.log(`  batch ${extracted.batch_id}  window ${extracted.batch_window.start} .. ${extracted.batch_window.end}`);
     console.log(`  rows read ${extracted.rows_read}, extracted ${extracted.rows}, rejected ${extracted.rows_rejected}`);
+  }
+  // The extractor's gate (services/extractor/gate.js) stopped a bad dataset:
+  // the transformer, loader and notifier are not called.
+  if (extracted.status === "REJECTED") {
+    const b = extracted.blocked;
+    const reasons = Object.entries(b.reasons || {}).map(([k, v]) => `${k} ${v}`).join(", ");
+    console.log(`\n${RULE}\n BLOCKED  by the extractor: ${b.reason}${reasons ? `\n          ${reasons}` : ""}\n          Nothing was sent to the transformer, loader or notifier.\n${RULE}`);
+    process.exitCode = 1;
+    return;
   }
 
   header(3, "Transformer: validate, clean, shape into the star schema (Stage 2)");

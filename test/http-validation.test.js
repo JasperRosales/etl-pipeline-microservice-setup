@@ -156,11 +156,15 @@ test("extractor rejects a bad since and maps CSV rows", async (t) => {
   assert.equal(r.data.rows_rejected, 1);
   assert.deepEqual(r.data.rejected, [{ row: 5, external_id: "X-3", reason: "wrong_field_count", detail: "5 cells, header has 4" }]);
 
-  // A header without a required column fails the whole extract.
+  // A header without a required column is bad data, not an outage: the
+  // extractor blocks the file (200, REJECTED) and hands nothing on.
   fs.writeFileSync(csvPath, "id,amount\nX-1,1.00\n");
   r = await request("POST", `${svc.base}/extract`, {});
-  assert.equal(r.status, 500);
-  assert.match(r.data.error.message, /missing required column\(s\): timestamp, currency/);
+  assert.equal(r.status, 200);
+  assert.equal(r.data.status, "REJECTED");
+  assert.equal(r.data.blocked.code, "bad_file");
+  assert.match(r.data.blocked.reason, /missing required column\(s\): timestamp, currency/);
+  assert.deepEqual(r.data.transactions, []);
 });
 
 test("extractor answers 500 when the CSV file is missing", async (t) => {

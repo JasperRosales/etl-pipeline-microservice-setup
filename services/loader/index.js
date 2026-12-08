@@ -59,16 +59,19 @@ start(
       }
     }
 
+    // One line per load: the ids, the status, the per-row counts (not for a
+    // skipped batch, where they are all 0), a check result only when it did
+    // not pass, and the reason. The decision follows from the status
+    // (SUCCESS = APPROVED, HELD = MANUAL_REVIEW, else REJECTED).
     function logResult(event, r) {
+      const notPass = (c) => (c && c.result !== "PASS" ? c.result : undefined);
       const fields = {
         run_id: r.run_id,
         batch_id: r.batch_id,
-        transformation_run_id: r.transformation_run_id,
         status: r.status,
-        decision: r.decision,
-        pre_load: r.pre_load && r.pre_load.result,
-        post_load: r.post_load && r.post_load.result,
-        ...r.totals,
+        ...(r.status === "SKIPPED" ? {} : r.totals),
+        pre_load: notPass(r.pre_load),
+        post_load: notPass(r.post_load),
         duration_ms: r.duration_ms,
         reason: r.reason || undefined,
       };

@@ -4,6 +4,8 @@
 // On every ETL_CRON tick it runs the pipeline as an HTTP client with the
 // contract's 10s timeout per call (pipeline.js):
 //   POST /extract -> POST /transform -> POST /load -> POST /notify
+// and stops after /extract when the extractor blocks a bad dataset
+// (status REJECTED, see services/extractor/gate.js).
 // minting the pipeline run ID (RUN_...) and passing each stage's handover to
 // the next: the extraction metadata to the transformer, the transformation
 // handover and tables to the loader.
@@ -79,6 +81,10 @@ start("scheduler", (app, ctx) => {
     const id = runId("RUN");
     try {
       const extracted = await post("extractor", "/extract", {});
+      // The extractor blocked a bad dataset and logged why. Nothing goes on
+      // to the transformer, the loader or the notifier, and nothing is logged
+      // here: the batch only shows on the extractor.
+      if (extracted && extracted.status === "REJECTED") return;
       checkExtract(extracted);
       const transformed = await post("transformer", "/transform", {
         transactions: extracted.transactions,

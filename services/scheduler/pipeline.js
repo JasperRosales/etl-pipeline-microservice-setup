@@ -50,38 +50,36 @@ function reasonText(reasons) {
 }
 
 // -> { level, event, fields, subject, body }. subject is null for a skipped
-// batch: an unchanged CSV every 30 seconds is not news.
+// batch: an unchanged CSV every 30 seconds is not news. fields are the log
+// line: the ids that trace the run, then only the counts that matter for this
+// outcome (the logger drops empty values).
 function outcome(runId, extracted, transformed, loaded, durationMs) {
   const t = loaded.totals;
   const sales = (loaded.tables && loaded.tables.fact_sales) || {};
   const bad = transformed.quality || { bad: 0, total: 0, percent: 0, reasons: {} };
-  const fields = {
-    run_id: runId,
-    batch_id: loaded.batch_id,
-    extraction_run_id: extracted.run_id,
-    transformation_run_id: transformed.transformation_run_id,
-    handover: transformed.status,
-    status: loaded.status,
-    decision: loaded.decision,
-    sales_inserted: sales.inserted || 0,
-    sales_updated: sales.updated || 0,
-    sales_unchanged: sales.unchanged || 0,
-    rejected_rows: bad.bad,
-    load_rejected: t.rejected,
-    reasons: bad.reasons,
-    duration_ms: durationMs,
-  };
+  const ids = { run_id: runId, batch_id: loaded.batch_id };
+  const trace = { extraction_run_id: extracted.run_id, transformation_run_id: transformed.transformation_run_id };
+  const badRows = { bad_rows: bad.bad || undefined, reasons: bad.reasons };
   const head = `run ${runId}, batch ${loaded.batch_id}`;
   const counts = `extracted ${extracted.rows}, ${bad.bad}/${bad.total} bad${reasonText(bad.reasons)}`;
 
   switch (loaded.status) {
     case "SKIPPED":
-      return { level: "info", event: "batch_unchanged", fields: { ...fields, reason: loaded.reason }, subject: null };
+      return { level: "info", event: "batch_unchanged", fields: { ...ids, duration_ms: durationMs }, subject: null };
     case "SUCCESS":
       return {
         level: "info",
         event: "pipeline_ok",
-        fields,
+        fields: {
+          ...ids,
+          ...trace,
+          sales_inserted: sales.inserted || 0,
+          sales_updated: sales.updated || 0,
+          sales_unchanged: sales.unchanged || 0,
+          ...badRows,
+          load_rejected: t.rejected || undefined,
+          duration_ms: durationMs,
+        },
         subject: "ETL batch loaded: new data available",
         body: `${head}: ${counts}; sales +${sales.inserted || 0} new, ${sales.updated || 0} updated, ${sales.unchanged || 0} unchanged; load rejected ${t.rejected} (${durationMs}ms)`,
       };
@@ -89,7 +87,7 @@ function outcome(runId, extracted, transformed, loaded, durationMs) {
       return {
         level: "warn",
         event: "batch_held",
-        fields: { ...fields, reason: loaded.reason },
+        fields: { ...ids, ...trace, ...badRows, reason: loaded.reason, duration_ms: durationMs },
         subject: "ETL batch held for manual review",
         body: `${head}: ${counts}; nothing published. ${loaded.reason}. Approve or reject it in the TUI or with npm run batch.`,
       };
@@ -97,7 +95,7 @@ function outcome(runId, extracted, transformed, loaded, durationMs) {
       return {
         level: "warn",
         event: "batch_rejected",
-        fields: { ...fields, reason: loaded.reason },
+        fields: { ...ids, ...trace, ...badRows, reason: loaded.reason, duration_ms: durationMs },
         subject: "ETL batch rejected: nothing loaded",
         body: `${head}: ${counts}; ${loaded.reason}`,
       };
@@ -105,7 +103,7 @@ function outcome(runId, extracted, transformed, loaded, durationMs) {
       return {
         level: "error",
         event: "batch_failed",
-        fields: { ...fields, reason: loaded.reason, attempts: loaded.attempts },
+        fields: { ...ids, ...trace, attempts: loaded.attempts, reason: loaded.reason, duration_ms: durationMs },
         subject: "ETL batch failed and was rolled back",
         body: `${head}: attempt ${loaded.attempts}; ${loaded.reason}. It is retried on the next run.`,
       };
