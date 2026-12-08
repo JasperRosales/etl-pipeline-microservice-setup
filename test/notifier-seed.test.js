@@ -70,6 +70,7 @@ test("seed script loads the demo CSV into the star schema, reruns safely, and --
   let r = seed(env);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /stage 2:\s+APPROVED/);
+  assert.match(r.stdout, new RegExp(`extract:\\s+${n} rows read: ${n} loaded, 0 rejected, 0 duplicate`));
   assert.match(r.stdout, /load:\s+SUCCESS/);
   assert.match(r.stdout, new RegExp(`fact_sales\\s+received\\s+${n}\\s+inserted\\s+${n}`));
   assert.match(r.stdout, new RegExp(`warehouse: ${n} sales`));
@@ -97,7 +98,7 @@ test("seed script loads the demo CSV into the star schema, reruns safely, and --
 
   r = seed(env);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /load:\s+SKIPPED/, "the same batch is not loaded twice");
+  assert.match(r.stdout, new RegExp(`Nothing to seed: .* already SUCCESS \\(0 loaded, 0 rejected, ${n} duplicate\\)`), "the same batch is not loaded twice");
 
   r = seed(env, "--force");
   assert.equal(r.status, 0, r.stderr);

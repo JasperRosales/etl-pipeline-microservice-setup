@@ -2,8 +2,8 @@
 // to the console (so logs/<service>.out.log reads like a story), and the TUI
 // uses it for the log pane. The .jsonl file keeps the fields for tools.
 //
-//   2026-12-08 12:21:30 INFO  extract          transactions.csv: 410 rows -> BATCH_20261207_c65d539105 (18 ms)
-//   2026-12-08 12:21:31 WARN  extract_blocked  mostly-bad-80pct.csv: 15 of 20 rows are bad (75%; the limit is 60%) [invalid_amount 2, ...]
+//   2026-12-08 12:21:30 INFO  extract          transactions.csv: 410 loaded, 0 rejected, 0 duplicate -> BATCH_20261207_c65d539105 (18 ms)
+//   2026-12-08 12:21:31 WARN  extract_blocked  mostly-bad-80pct.csv: REJECTED, 16 of 20 rows are bad (80%; the limit is 60%) [...]
 //   2026-12-08 12:21:31 INFO  load             BATCH_20261207_c65d539105 SKIPPED: duplicate_batch: already loaded ...
 //
 // Unknown events fall back to "message" or key=value pairs, so a new log call
@@ -22,18 +22,17 @@ const counts = (obj, max = 4) => {
   return ` [${shown.join(", ")}]`;
 };
 const why = (e) => (e.reason ? `: ${e.reason}` : "");
+// The extractor's three counts (services/extractor/gate.js).
+const tally = (e) => `${e.loaded ?? e.rows ?? 0} loaded, ${e.rejected ?? 0} rejected, ${e.duplicate ?? 0} duplicate`;
 
 const FORMATS = {
   startup: (e) => `listening on ${e.host}:${e.port} (v${e.version})`,
   shutdown: (e) => `stopping (${e.reason})`,
   startup_failed: (e) => `cannot listen on port ${e.port}: ${e.error}`,
 
-  extract: (e) =>
-    `${e.file}: ${plural(e.rows, "row")}` +
-    (e.rejected ? `, ${e.rejected} with the wrong cell count set aside (CSV rows ${(e.rejected_rows || []).join(", ")})` : "") +
-    (e.filtered ? `, ${e.filtered} before --since skipped` : "") +
-    ` -> ${e.batch_id}${ms(e)}`,
-  extract_blocked: (e) => `${e.file}: blocked, ${e.reason}${counts(e.reasons)}; nothing sent on`,
+  extract: (e) => `${e.file}: ${tally(e)} -> ${e.batch_id}${e.filtered ? ` (${e.filtered} before --since skipped)` : ""}${e.forced ? " (forced)" : ""}${ms(e)}`,
+  extract_blocked: (e) => `${e.file}: REJECTED, ${e.reason}${counts(e.reasons)}; nothing sent on`,
+  extract_duplicate: (e) => `${e.file}: ${tally(e)}; ${e.batch_id} is already ${e.earlier}, nothing sent on`,
   extract_failed: (e) => `cannot read ${e.file}: ${e.message}`,
 
   transform: (e) =>

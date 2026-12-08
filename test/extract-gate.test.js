@@ -10,7 +10,8 @@ const fs = require("fs");
 const http = require("http");
 const path = require("path");
 const { extractGated } = require("../services/extractor/gate");
-const { tempDir, startService } = require("./helpers");
+const { spawnSync } = require("child_process");
+const { projectRoot, tempDir, isolatedEnv, runNode, request, startService } = require("./helpers");
 
 const HEADER = "id,timestamp,amount,currency";
 const ok = (n) => `G-${n},2026-10-0${(n % 9) + 1}T00:00:00Z,${n}.00,PHP`;
@@ -22,22 +23,25 @@ function csvFile(lines) {
   return file;
 }
 
-test("a batch below the limit passes with a bad_row_limit check", () => {
+test("a batch below the limit passes with its counts and a bad_row_limit check", () => {
   const b = extractGated(csvFile([ok(1), ok(2), bad(3)]), { maxRejectRatio: 0.6 });
   assert.equal(b.status, "APPROVED");
-  assert.equal(b.rows, 3);
+  assert.equal(b.rows, 3, "the bad row goes on for the transformer to reject");
+  assert.deepEqual(b.counts, { loaded: 2, rejected: 1, duplicate: 0 });
   assert.equal(b.blocked, undefined);
-  assert.deepEqual(b.validation.at(-1), { check: "bad_row_limit", target: "CSV rows", result: "PASS", detail: "1 of 3 rows bad (33%, limit 60%)" });
+  assert.deepEqual(b.validation.at(-1), { check: "bad_row_limit", target: "source rows", result: "PASS", detail: "1 of 3 rows bad (33%, limit 60%)" });
 });
 
-test("a batch at the limit is blocked and hands nothing on", () => {
+test("a batch at the limit is REJECTED and hands nothing on", () => {
   const b = extractGated(csvFile([ok(1), ok(2), bad(3), bad(4), bad(5)]), { maxRejectRatio: 0.6 });
   assert.equal(b.status, "REJECTED");
   assert.equal(b.rows_read, 5);
   assert.equal(b.rows, 0);
   assert.deepEqual(b.transactions, []);
+  assert.deepEqual(b.counts, { loaded: 0, rejected: 3, duplicate: 0 });
   assert.match(b.batch_id, /^BATCH_/, "the blocked batch is still identified");
-  assert.deepEqual(b.blocked, {
+  const { rows, ...blocked } = b.blocked;
+  assert.deepEqual(blocked, {
     code: "too_many_bad_rows",
     reason: "3 of 5 rows are bad (60%; the limit is 60%)",
     bad: 3,
@@ -45,7 +49,59 @@ test("a batch at the limit is blocked and hands nothing on", () => {
     percent: 60,
     reasons: { invalid_amount: 3 },
   });
+  assert.deepEqual(rows.map((r) => [r.index, r.external_id, r.reason]), [[2, "G-3", "invalid_amount"], [3, "G-4", "invalid_amount"], [4, "G-5", "invalid_amount"]]);
   assert.equal(b.validation.at(-1).result, "FAIL");
+});
+
+// A stand-in for services/extractor/warehouse.js.
+function fakeWarehouse({ batches = {}, sales = {} } = {}) {
+  return { batch: (id) => batches[id] || null, loadedHash: (source, id) => sales[`${source}|${id}`] || null, close() {} };
+}
+
+test("rows repeated in the file or already in the warehouse count as duplicate", () => {
+  const { dedupeHash } = require("../services/transformer/validate");
+  const file = csvFile([ok(1), ok(2), ok(3), ok(3), ok(4)]);
+  const first = extractGated(file, { maxRejectRatio: 0.6 });
+  assert.deepEqual(first.counts, { loaded: 4, rejected: 0, duplicate: 1 });
+  // G-1 is in the warehouse unchanged, G-2 with another amount (a change).
+  const [g1] = first.transactions;
+  const lookup = fakeWarehouse({ sales: { [`csv|G-1`]: dedupeHash(g1), [`csv|G-2`]: "other-hash" } });
+  const b = extractGated(file, { maxRejectRatio: 0.6, lookup });
+  assert.equal(b.status, "APPROVED");
+  assert.deepEqual(b.counts, { loaded: 3, rejected: 0, duplicate: 2 });
+  assert.equal(b.rows, 5, "a changed file still goes on whole; the loader leaves duplicates unchanged");
+});
+
+test("a batch already loaded, held or rejected is a DUPLICATE; FAILED and force go on", () => {
+  const file = csvFile([ok(1), ok(2), bad(3)]);
+  const id = extractGated(file, { maxRejectRatio: 0.6 }).batch_id;
+  for (const status of ["SUCCESS", "HELD", "REJECTED"]) {
+    const b = extractGated(file, { maxRejectRatio: 0.6, lookup: fakeWarehouse({ batches: { [id]: { status } } }) });
+    assert.equal(b.status, "DUPLICATE", status);
+    assert.deepEqual(b.transactions, []);
+    assert.deepEqual(b.counts, { loaded: 0, rejected: 1, duplicate: 2 });
+    assert.equal(b.duplicate_of.status, status);
+  }
+  const failed = extractGated(file, { maxRejectRatio: 0.6, lookup: fakeWarehouse({ batches: { [id]: { status: "FAILED" } } }) });
+  assert.equal(failed.status, "APPROVED", "a failed load is retried");
+  const forced = extractGated(file, { maxRejectRatio: 0.6, force: true, lookup: fakeWarehouse({ batches: { [id]: { status: "SUCCESS" } } }) });
+  assert.equal(forced.status, "APPROVED");
+  assert.equal(forced.rows, 3);
+});
+
+test("a JSON file of raw transactions goes through the same gate", () => {
+  const json = path.join(__dirname, "..", "data", "samples", "bad-transactions.json");
+  const b = extractGated(json, { maxRejectRatio: 0.6 });
+  assert.equal(b.status, "REJECTED");
+  assert.equal(b.rows_read, 23);
+  assert.deepEqual(b.counts, { loaded: 0, rejected: 20, duplicate: 1 });
+  const file = path.join(tempDir("etl-test-gate-"), "t.json");
+  fs.writeFileSync(file, JSON.stringify([{ external_id: "J-1", source: "csv", amount_minor: 100, currency: "PHP", transaction_ts: "2026-10-01T00:00:00.000Z" }]));
+  const okJson = extractGated(file, { maxRejectRatio: 0.6 });
+  assert.equal(okJson.status, "APPROVED");
+  assert.deepEqual(okJson.counts, { loaded: 1, rejected: 0, duplicate: 0 });
+  fs.writeFileSync(file, "{ not json");
+  assert.equal(extractGated(file, { maxRejectRatio: 0.6 }).blocked.code, "bad_file");
 });
 
 test("wrong_field_count rows count as bad; the limit follows MAX_REJECT_RATIO", () => {
@@ -112,4 +168,50 @@ test("the scheduler stops at a blocked extract: nothing downstream is called or 
   assert.deepEqual([...new Set(schedulerEvents)].sort(), ["cron_scheduled", "startup"], "the scheduler logged nothing about the batch");
   const out = fs.readFileSync(path.join(logDir, "extractor.jsonl"), "utf8");
   assert.ok(!out.includes('"transactions"'), "the log carries counts, not rows");
+});
+
+test("an already loaded CSV stops at the extractor as DUPLICATE: nothing downstream is called", async (t) => {
+  const logDir = tempDir("etl-test-gate-logs-");
+  const dbPath = path.join(tempDir("etl-test-gate-db-"), "pos.db");
+  const csv = path.join(projectRoot, "data", "samples", "csv", "clean.csv");
+  const env = isolatedEnv({ DB_PATH: dbPath, LOG_DIR: logDir, CSV_PATH: csv });
+  assert.equal(runNode(`require("./scripts/init-db.js")`, env).status, 0);
+  const seeded = spawnSync(process.execPath, ["scripts/seed-db.js"], { cwd: projectRoot, env, encoding: "utf8" });
+  assert.equal(seeded.status, 0, seeded.stderr);
+
+  const extractor = await startService("extractor", { CSV_PATH: csv, DB_PATH: dbPath, LOG_DIR: logDir });
+  t.after(extractor.stop);
+  const down = await fakeDownstream();
+  t.after(down.close);
+  const port = String(down.port);
+  const scheduler = await startService("scheduler", {
+    LOG_DIR: logDir,
+    ETL_CRON: "* * * * * *",
+    PORT_EXTRACTOR: new URL(extractor.base).port,
+    PORT_TRANSFORMER: port,
+    PORT_LOADER: port,
+    PORT_NOTIFIER: port,
+  });
+  t.after(scheduler.stop);
+
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.deepEqual(down.calls, []);
+  const dup = events(path.join(logDir, "extractor.jsonl")).filter((e) => e.event === "extract_duplicate");
+  assert.ok(dup.length >= 1);
+  assert.deepEqual([dup[0].loaded, dup[0].rejected, dup[0].duplicate, dup[0].earlier], [0, 0, 20, "SUCCESS"]);
+
+  // force sends it anyway; a file outside data/ or of another type is refused.
+  let r = await request("POST", `${extractor.base}/extract`, { force: true });
+  assert.equal(r.data.status, "APPROVED");
+  assert.deepEqual(r.data.counts, { loaded: 0, rejected: 0, duplicate: 20 });
+  r = await request("POST", `${extractor.base}/extract`, { file: "data/samples/csv/few-bad-4pct.csv" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data.counts, { loaded: 24, rejected: 1, duplicate: 0 });
+  for (const [file, msg] of [["package.json", /inside the project's data\/ folder/], ["../x.csv", /inside the project's data\/ folder/], ["data/pos.db", /\.csv or \.json/], [5, /path under data/]]) {
+    r = await request("POST", `${extractor.base}/extract`, { file });
+    assert.equal(r.status, 400, String(file));
+    assert.match(r.data.error.message, msg);
+  }
+  r = await request("POST", `${extractor.base}/extract`, { force: "yes" });
+  assert.equal(r.status, 400);
 });

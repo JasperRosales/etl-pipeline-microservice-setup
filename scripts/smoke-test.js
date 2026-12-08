@@ -218,7 +218,9 @@ async function main() {
     if (!extractorUp) return;
 
     // 2. Stage 1: extract
-    const extract = await request("POST", `${extractorUrl}/extract`, {});
+    // force: an earlier smoke run loaded this fixed batch, and the extractor
+    // would otherwise stop it as DUPLICATE; the loader's own skip is tested below.
+    const extract = await request("POST", `${extractorUrl}/extract`, { force: true });
     const e = extract.data || {};
     check(`extract: ${SMOKE_SALES + 1} rows with a batch id and window`,
       extract.status === 200 && e.rows === SMOKE_SALES + 1 && /^BATCH_\d{8}_[0-9a-f]{10}$/.test(e.batch_id || "") && Boolean(e.batch_window),

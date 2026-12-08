@@ -8,12 +8,18 @@ const { c, ANSI, accent, box, tail, wrap, short, spin, fmtUptime, ago, status } 
 const { formatEvent } = require("../../services/shared/log-format");
 
 const shortBatch = (id) => (id ? `…${String(id).slice(-6)}` : "");
+// The extractor's counts: "410 loaded · 2 rejected · 0 duplicate".
+const tally = (e, color = true) => {
+  const paint = (n, fn) => (color && n ? fn(String(n)) : String(n ?? 0));
+  return `${paint(e.loaded ?? e.rows, c.green)} loaded · ${paint(e.rejected, c.red)} rejected · ${paint(e.duplicate, c.yellow)} duplicate`;
+};
 
 // Turns a service's latest work event (logs/<service>.jsonl) into a short
 // indicator: what it produced the last time it was called.
 const INDICATORS = {
-  extract: (e) => `${e.rows} rows${e.rejected ? ` · ${c.yellow(`${e.rejected} rej`)}` : ""} · batch ${shortBatch(e.batch_id)}`,
-  extract_blocked: (e) => c.red(`✗ blocked: ${short(e.reason || e.code || "", 30)}`),
+  extract: (e) => `${tally(e)} · batch ${shortBatch(e.batch_id)}`,
+  extract_blocked: (e) => `${c.red("✗ REJECTED")} · ${tally(e)}`,
+  extract_duplicate: (e) => c.dim(`= ${tally(e, false)} · ${(e.earlier || "").toLowerCase()} …${String(e.batch_id).slice(-6)}`),
   extract_failed: (e) => c.red(`✗ cannot read source: ${short(e.message || "", 24)}`),
   transform: (e) => `${e.rows_in}→${e.rows_out}${e.rejected ? ` · ${c.yellow(`${e.rejected} rej`)}` : ""} · ${status(e.status)}`,
   load: (e) =>
