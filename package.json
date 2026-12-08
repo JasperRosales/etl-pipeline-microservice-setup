@@ -1,6 +1,6 @@
 {
   "name": "pos-etl-local",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Local POS ETL microservices started with start-etl.ps1",
   "engines": {
@@ -10,11 +10,15 @@
     "db:init": "node scripts/init-db.js",
     "db:seed": "node scripts/seed-db.js",
     "db:reset": "node scripts/seed-db.js --reset",
+    "db:clear": "node scripts/clear-db.js",
     "health": "node scripts/health-check.js",
     "smoke": "node scripts/smoke-test.js",
     "pipeline": "node scripts/run-pipeline.js",
     "samples": "node scripts/make-sample-csvs.js",
     "pipeline:bad": "node scripts/run-pipeline.js --input data/samples/bad-transactions.json",
+    "pipeline:force": "node scripts/run-pipeline.js --force",
+    "batch": "node scripts/batch.js",
+    "demo-data": "node scripts/make-demo-data.js",
     "etl:start": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\start-etl.ps1",
     "etl:stop": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\stop-etl.ps1",
     "start:extractor": "node services/extractor/index.js",

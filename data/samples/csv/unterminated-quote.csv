@@ -1,0 +1,3 @@
+id,timestamp,amount,currency,store_id,cashier_id,payment_method,discount,items
+SMP-QUO-0000,2026-10-01T01:00:00.000Z,149.00,PHP,STORE-LIPA,C-101,cash,0.00,"[{""sku"":""SAL-001"",""name"":""Classic Salsa Roja 250g"",""qty"":1,""unit_price"":""149.00""}]"
+SMP-QUO-0001,2026-10-02T02:07:00.000Z,318.00,PHP,STORE-NASUGBU,C-102,gcash,0.00,"[{""sku"":""SAL-002"",""name"":""Salsa Verde 250g"",""qty"":2,""unit_price"":""159.00""}]

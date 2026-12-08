@@ -35,14 +35,17 @@ function loadConfig(serviceName) {
 }
 
 // routes(app, ctx) mounts the service's own endpoints. ctx = { config, sendError, log }.
-function start(serviceName, routes) {
+// options.bodyLimit raises the JSON body limit for a service that receives
+// whole batches (the loader); the default is 5 MB.
+function start(serviceName, routes, options = {}) {
+  const bodyLimit = options.bodyLimit || "5mb";
   const config = loadConfig(serviceName);
   const service = config.services[serviceName];
   const log = createLogger(serviceName, config.logDir);
   const app = express();
 
   app.disable("x-powered-by");
-  app.use(express.json({ limit: "5mb" }));
+  app.use(express.json({ limit: bodyLimit }));
   // Every POST endpoint takes a JSON object; a top-level array, string or
   // number is a client error, not an empty request.
   app.use((req, res, next) => {
@@ -70,7 +73,7 @@ function start(serviceName, routes) {
       return sendError(res, 400, "invalid_request", "request body is not valid JSON");
     }
     if (err && err.type === "entity.too.large") {
-      return sendError(res, 413, "invalid_request", "request body exceeds the 5 MB limit");
+      return sendError(res, 413, "invalid_request", `request body exceeds the ${bodyLimit.toUpperCase()} limit`);
     }
     log.error("error", { message: (err && err.message) || "unknown error" });
     sendError(res, 500, "internal_error", "unexpected server error");
@@ -119,7 +122,7 @@ function start(serviceName, routes) {
   }, 1000);
   stopWatcher.unref();
 
-  return { app, server, config };
+  return { app, server, config, log };
 }
 
 module.exports = { start, sendError };

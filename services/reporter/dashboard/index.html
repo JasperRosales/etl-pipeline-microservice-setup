@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>S.A.L.S.A. Sales Dashboard</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body class="viz-root">
+  <header class="top">
+    <div>
+      <h1>S.A.L.S.A. sales</h1>
+      <p class="sub" id="subtitle">Salsa shops in Lipa, Nasugbu and Batangas · amounts in Philippine pesos</p>
+    </div>
+    <div class="top-right">
+      <div id="trust" class="trust" role="status" aria-live="polite"></div>
+      <button id="theme" class="ghost" type="button" aria-label="Switch between light and dark theme">Theme</button>
+    </div>
+  </header>
+
+  <nav class="filters" aria-label="Date range">
+    <div class="presets" id="presets">
+      <button type="button" data-preset="7">Last 7 days</button>
+      <button type="button" data-preset="30">Last 30 days</button>
+      <button type="button" data-preset="90">Last 90 days</button>
+      <button type="button" data-preset="mtd">Month to date</button>
+      <button type="button" data-preset="all">All data</button>
+    </div>
+    <label>From <input type="date" id="from"></label>
+    <label>To <input type="date" id="to"></label>
+    <span id="range-note" class="muted"></span>
+  </nav>
+
+  <main id="main" aria-busy="true">
+    <section class="card hero-card">
+      <div class="hero">
+        <div class="hero-label">Revenue</div>
+        <div class="hero-value" id="hero"></div>
+        <div class="delta" id="hero-delta"></div>
+      </div>
+      <div class="kpis" id="kpis"></div>
+    </section>
+
+    <section class="card">
+      <h2>What the numbers say</h2>
+      <ul class="insights" id="insights"></ul>
+    </section>
+
+    <section class="card">
+      <h2>Daily revenue</h2>
+      <p class="sub">Each day's revenue, with the 7-day average to show the trend</p>
+      <div id="trend" class="chart"></div>
+      <details><summary>Show as table</summary><div id="trend-table"></div></details>
+    </section>
+
+    <div class="grid2">
+      <section class="card">
+        <h2>Revenue by store</h2>
+        <p class="sub">Total for the selected days</p>
+        <div id="stores"></div>
+        <details><summary>Show as table</summary><div id="stores-table"></div></details>
+      </section>
+      <section class="card">
+        <h2>Store trend</h2>
+        <p class="sub">7-day average revenue per day, by store</p>
+        <div id="store-trend" class="chart"></div>
+        <details><summary>Show as table</summary><div id="store-trend-table"></div></details>
+      </section>
+    </div>
+
+    <div class="grid2">
+      <section class="card">
+        <h2>When customers buy</h2>
+        <p class="sub">Number of sales by hour of the day; the busiest two hours are highlighted</p>
+        <div id="hours" class="chart"></div>
+        <details><summary>Show as table</summary><div id="hours-table"></div></details>
+      </section>
+      <section class="card">
+        <h2>Best days of the week</h2>
+        <p class="sub">Average revenue on each weekday</p>
+        <div id="weekdays" class="chart"></div>
+        <details><summary>Show as table</summary><div id="weekdays-table"></div></details>
+      </section>
+    </div>
+
+    <div class="grid2">
+      <section class="card">
+        <h2>Products</h2>
+        <p class="sub">Revenue per product, best seller first</p>
+        <div id="products"></div>
+        <details><summary>Show as table</summary><div id="products-table"></div></details>
+      </section>
+      <section class="card">
+        <h2>How customers pay</h2>
+        <p class="sub">Share of revenue by payment method</p>
+        <div id="payments"></div>
+        <details><summary>Show as table</summary><div id="payments-table"></div></details>
+        <h2 class="spaced">Cashiers</h2>
+        <div id="cashiers"></div>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2>Data pipeline</h2>
+      <p class="sub">Where these numbers come from: the latest batch loaded from the POS export, and its checks</p>
+      <div id="pipeline"></div>
+    </section>
+  </main>
+
+  <div id="tip" class="tip" role="tooltip" hidden></div>
+</body>
+</html>

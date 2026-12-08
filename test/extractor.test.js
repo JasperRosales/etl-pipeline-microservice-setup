@@ -124,10 +124,11 @@ test("filterSince keeps rows at or after the cutoff and rows with bad timestamps
   assert.equal(filterSince(rows, undefined), rows);
 });
 
-test("data/transactions.csv: 120 sales with unique ids that all pass the transformer", () => {
+// The demo data: the original 120 sales plus scripts/make-demo-data.js.
+test("data/transactions.csv: 410 demo sales with unique ids that all pass the transformer", () => {
   const { rows, rejected } = readCsvRows(path.join(__dirname, "..", "data", "transactions.csv"));
   assert.deepEqual(rejected, []);
-  assert.equal(rows.length, 120);
+  assert.equal(rows.length, 410);
   assert.equal(new Set(rows.map((r) => r.id)).size, rows.length);
   assert.ok(rows.every((r) => Array.isArray(r.items)), "every row has parsed line items");
   const out = transformBatch(rows.map(toTransaction));

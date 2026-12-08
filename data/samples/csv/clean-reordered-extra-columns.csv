@@ -1,0 +1,13 @@
+store_id,id,items,amount,currency,timestamp,cashier_id,payment_method,discount,notes
+STORE-LIPA,SMP-ORD-0000,"[{""sku"":""SAL-001"",""name"":""Classic Salsa Roja 250g"",""qty"":1,""unit_price"":""149.00""}]",149.00,PHP,2026-10-01T01:00:00.000Z,C-101,cash,0.00,walk-in
+STORE-NASUGBU,SMP-ORD-0001,"[{""sku"":""SAL-002"",""name"":""Salsa Verde 250g"",""qty"":2,""unit_price"":""159.00""}]",318.00,PHP,2026-10-02T02:07:00.000Z,C-102,gcash,0.00,loyalty card
+STORE-BATANGAS,SMP-ORD-0002,"[{""sku"":""CHP-001"",""name"":""Tortilla Chips 200g"",""qty"":3,""unit_price"":""89.00""}]",267.00,PHP,2026-10-03T03:14:00.000Z,C-103,maya,0.00,
+STORE-LIPA,SMP-ORD-0003,"[{""sku"":""BEV-002"",""name"":""Calamansi Soda 330ml"",""qty"":1,""unit_price"":""65.00""}]",65.00,PHP,2026-10-04T04:21:00.000Z,C-104,card,0.00,senior citizen
+STORE-NASUGBU,SMP-ORD-0004,"[{""sku"":""SAL-001"",""name"":""Classic Salsa Roja 250g"",""qty"":2,""unit_price"":""149.00""}]",298.00,PHP,2026-10-05T05:28:00.000Z,C-105,cash,0.00,walk-in
+STORE-BATANGAS,SMP-ORD-0005,"[{""sku"":""SAL-002"",""name"":""Salsa Verde 250g"",""qty"":3,""unit_price"":""159.00""}]",477.00,PHP,2026-10-06T06:35:00.000Z,C-101,gcash,0.00,loyalty card
+STORE-LIPA,SMP-ORD-0006,"[{""sku"":""CHP-001"",""name"":""Tortilla Chips 200g"",""qty"":1,""unit_price"":""89.00""}]",89.00,PHP,2026-10-07T07:42:00.000Z,C-102,maya,0.00,
+STORE-NASUGBU,SMP-ORD-0007,"[{""sku"":""BEV-002"",""name"":""Calamansi Soda 330ml"",""qty"":2,""unit_price"":""65.00""}]",130.00,PHP,2026-10-08T08:49:00.000Z,C-103,card,0.00,senior citizen
+STORE-BATANGAS,SMP-ORD-0008,"[{""sku"":""SAL-001"",""name"":""Classic Salsa Roja 250g"",""qty"":3,""unit_price"":""149.00""}]",447.00,PHP,2026-10-09T09:56:00.000Z,C-104,cash,0.00,walk-in
+STORE-LIPA,SMP-ORD-0009,"[{""sku"":""SAL-002"",""name"":""Salsa Verde 250g"",""qty"":1,""unit_price"":""159.00""}]",159.00,PHP,2026-10-10T10:03:00.000Z,C-105,gcash,0.00,loyalty card
+STORE-NASUGBU,SMP-ORD-0010,"[{""sku"":""CHP-001"",""name"":""Tortilla Chips 200g"",""qty"":2,""unit_price"":""89.00""}]",178.00,PHP,2026-10-11T01:10:00.000Z,C-101,maya,0.00,
+STORE-BATANGAS,SMP-ORD-0011,"[{""sku"":""BEV-002"",""name"":""Calamansi Soda 330ml"",""qty"":3,""unit_price"":""65.00""}]",195.00,PHP,2026-10-12T02:17:00.000Z,C-102,card,0.00,senior citizen

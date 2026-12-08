@@ -1,0 +1,11 @@
+id,timestamp,amount,currency,store_id,cashier_id,payment_method,discount,items
+SMP-CNF-0000,2026-10-01T01:00:00.000Z,149.00,PHP,STORE-LIPA,C-101,cash,0.00,"[{""sku"":""SAL-001"",""name"":""Classic Salsa Roja 250g"",""qty"":1,""unit_price"":""149.00""}]"
+SMP-CNF-0001,2026-10-02T02:07:00.000Z,318.00,PHP,STORE-NASUGBU,C-102,gcash,0.00,"[{""sku"":""SAL-002"",""name"":""Salsa Verde 250g"",""qty"":2,""unit_price"":""159.00""}]"
+SMP-CNF-0002,2026-10-03T03:14:00.000Z,267.00,PHP,STORE-BATANGAS,C-103,maya,0.00,"[{""sku"":""CHP-001"",""name"":""Tortilla Chips 200g"",""qty"":3,""unit_price"":""89.00""}]"
+SMP-CNF-0000,2026-10-01T01:00:00.000Z,298.00,PHP,STORE-LIPA,C-101,cash,0.00,"[{""sku"":""SAL-001"",""name"":""Classic Salsa Roja 250g"",""qty"":2,""unit_price"":""149.00""}]"
+SMP-CNF-0000,2026-10-01T01:00:00.000Z,447.00,PHP,STORE-LIPA,C-101,cash,0.00,"[{""sku"":""SAL-001"",""name"":""Classic Salsa Roja 250g"",""qty"":3,""unit_price"":""149.00""}]"
+SMP-CNF-0000,2026-10-01T01:00:00.000Z,596.00,PHP,STORE-LIPA,C-101,cash,0.00,"[{""sku"":""SAL-001"",""name"":""Classic Salsa Roja 250g"",""qty"":4,""unit_price"":""149.00""}]"
+SMP-CNF-0000,2026-10-01T01:00:00.000Z,745.00,PHP,STORE-LIPA,C-101,cash,0.00,"[{""sku"":""SAL-001"",""name"":""Classic Salsa Roja 250g"",""qty"":5,""unit_price"":""149.00""}]"
+SMP-CNF-0000,2026-10-01T01:00:00.000Z,894.00,PHP,STORE-LIPA,C-101,cash,0.00,"[{""sku"":""SAL-001"",""name"":""Classic Salsa Roja 250g"",""qty"":6,""unit_price"":""149.00""}]"
+SMP-CNF-0000,2026-10-01T01:00:00.000Z,1043.00,PHP,STORE-LIPA,C-101,cash,0.00,"[{""sku"":""SAL-001"",""name"":""Classic Salsa Roja 250g"",""qty"":7,""unit_price"":""149.00""}]"
+SMP-CNF-0000,2026-10-01T01:00:00.000Z,1192.00,PHP,STORE-LIPA,C-101,cash,0.00,"[{""sku"":""SAL-001"",""name"":""Classic Salsa Roja 250g"",""qty"":8,""unit_price"":""149.00""}]"

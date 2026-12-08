@@ -17,11 +17,33 @@
 //   invalid_discount     payload.discount present but not >= 0 with at most 2 decimals
 //   amount_mismatch      payload has items and amount_minor != sum(qty * unit_price) - discount
 //
+// transformBatch(input) also rejects, in this order after the checks above:
+//   duplicate_in_batch     same dedupe_hash as an earlier accepted row
+//   conflicting_duplicate  same source + external_id as an earlier accepted
+//                          row but different values (the first row is kept)
+//
 // dedupeHash(tx) -> SHA-256 over source|external_id|amount_minor|currency|transaction_ts.
 
 "use strict";
 
 const crypto = require("crypto");
+
+// Reason code -> cleaning rule ID in docs/transformer.md section 3.
+const RULE_IDS = {
+  missing_external_id: "C-01",
+  invalid_amount: "C-02",
+  invalid_currency: "C-03",
+  invalid_timestamp: "C-04",
+  duplicate_in_batch: "C-05",
+  invalid_external_id: "C-06",
+  invalid_source: "C-07",
+  future_timestamp: "C-08",
+  invalid_payload: "C-09",
+  invalid_items: "C-10",
+  invalid_discount: "C-11",
+  amount_mismatch: "C-12",
+  conflicting_duplicate: "C-13",
+};
 
 const MAX_EXTERNAL_ID = 100;
 const MAX_SOURCE = 50;
@@ -113,27 +135,34 @@ function rejectionReason(tx, now = Date.now()) {
 }
 
 // Splits a batch into accepted (raw + dedupe_hash) and rejected records.
+// Every rejected record keeps its input index, external_id, reason and rule.
 function transformBatch(input, now = Date.now()) {
   const rejected = [];
   const transactions = [];
-  const seen = new Set();
+  const seenHash = new Set();
+  const seenKey = new Set();
+  const reject = (index, tx, reason) =>
+    rejected.push({
+      index,
+      external_id: tx && typeof tx.external_id === "string" ? tx.external_id : null,
+      source_row: tx && tx.payload && Number.isInteger(tx.payload.row) ? tx.payload.row : null,
+      reason,
+      rule_id: RULE_IDS[reason],
+    });
 
   input.forEach((tx, index) => {
     const reason = rejectionReason(tx, now);
-    if (reason) {
-      rejected.push({ index, external_id: tx && typeof tx.external_id === "string" ? tx.external_id : null, reason });
-      return;
-    }
+    if (reason) return reject(index, tx, reason);
     const hash = dedupeHash(tx);
-    if (seen.has(hash)) {
-      rejected.push({ index, external_id: tx.external_id, reason: "duplicate_in_batch" });
-      return;
-    }
-    seen.add(hash);
+    if (seenHash.has(hash)) return reject(index, tx, "duplicate_in_batch");
+    const key = `${tx.source}|${tx.external_id}`;
+    if (seenKey.has(key)) return reject(index, tx, "conflicting_duplicate");
+    seenHash.add(hash);
+    seenKey.add(key);
     transactions.push({ ...tx, dedupe_hash: hash });
   });
 
   return { rows_in: input.length, rows_out: transactions.length, transactions, rejected };
 }
 
-module.exports = { MAX_AMOUNT_MINOR, dedupeHash, moneyToMinor, rejectionReason, transformBatch };
+module.exports = { RULE_IDS, MAX_AMOUNT_MINOR, dedupeHash, moneyToMinor, rejectionReason, transformBatch };

@@ -2,22 +2,25 @@
 // Contract: docs/http-contract.md sections 2 and 5.
 //
 // On every ETL_CRON tick it runs the pipeline as an HTTP client with the
-// contract's 10s timeout per call:
+// contract's 10s timeout per call (pipeline.js):
 //   POST /extract -> POST /transform -> POST /load -> POST /notify
-// threading the run_id from the extractor into the loader, and notifying the
-// outcome on both success and failure.
+// and stops after /extract when the extractor blocks a bad dataset
+// (status REJECTED, see services/extractor/gate.js).
+// minting the pipeline run ID (RUN_...) and passing each stage's handover to
+// the next: the extraction metadata to the transformer, the transformation
+// handover and tables to the loader.
 //
-// Every hop is retried (Issue 7): 3 attempts with exponential backoff,
-// transport errors and 5xx only. Retrying POST /load is safe because the
-// loader's INSERT OR IGNORE is idempotent per dedupe_hash; a retried /extract
-// simply mints a fresh run_id.
+// Every hop is retried: 3 attempts with exponential backoff, transport errors
+// and 5xx only. Retrying POST /load is safe because the load is idempotent
+// (duplicate batch check, upserts on natural keys, one transaction per batch).
 
 "use strict";
 
 const cron = require("node-cron");
 const { start } = require("../shared/app");
 const { withRetry } = require("../shared/retry");
-const { assessBatch } = require("../shared/quality");
+const { runId } = require("../shared/ids");
+const { checkExtract, checkTransform, checkLoad, outcome } = require("./pipeline");
 
 start("scheduler", (app, ctx) => {
   const { config, log } = ctx;
@@ -65,40 +68,6 @@ start("scheduler", (app, ctx) => {
     );
   }
 
-  // Each hop's response must match the contract before the next hop uses it;
-  // a mismatch fails the run (and is notified) instead of loading bad data.
-  function contractError(route, message) {
-    const error = new Error(`${route} broke the contract: ${message}`);
-    error.noRetry = true;
-    return error;
-  }
-
-  function checkExtract(d) {
-    if (!d || typeof d.run_id !== "string" || d.run_id === "") throw contractError("extractor/extract", "run_id missing");
-    if (!Array.isArray(d.transactions)) throw contractError("extractor/extract", "transactions is not an array");
-    if (d.rows !== d.transactions.length) throw contractError("extractor/extract", `rows ${d.rows} != transactions.length ${d.transactions.length}`);
-    if (d.rejected !== undefined && !Array.isArray(d.rejected)) throw contractError("extractor/extract", "rejected is not an array");
-  }
-
-  function checkTransform(d, sent) {
-    if (!d || !Array.isArray(d.transactions) || !Array.isArray(d.rejected)) {
-      throw contractError("transformer/transform", "transactions or rejected is not an array");
-    }
-    if (d.rows_in !== sent) throw contractError("transformer/transform", `rows_in ${d.rows_in} != ${sent} sent`);
-    if (d.rows_out !== d.transactions.length || d.rows_in !== d.rows_out + d.rejected.length) {
-      throw contractError("transformer/transform", "rows_in != rows_out + rejected.length");
-    }
-  }
-
-  function checkLoad(d, sent) {
-    if (!d || !Number.isInteger(d.inserted) || !Number.isInteger(d.skipped_duplicates)) {
-      throw contractError("loader/load", "inserted or skipped_duplicates is not an integer");
-    }
-    if (d.inserted + d.skipped_duplicates !== sent) {
-      throw contractError("loader/load", `inserted + skipped_duplicates != ${sent} sent`);
-    }
-  }
-
   async function notify(subject, message) {
     try {
       await post("notifier", "/notify", { channel: "log", subject, body: message });
@@ -109,55 +78,35 @@ start("scheduler", (app, ctx) => {
 
   async function runPipeline() {
     const startedAt = Date.now();
+    const id = runId("RUN");
     try {
       const extracted = await post("extractor", "/extract", {});
+      // The extractor blocked a bad dataset and logged why. Nothing goes on
+      // to the transformer, the loader or the notifier, and nothing is logged
+      // here: the batch only shows on the extractor.
+      if (extracted && extracted.status === "REJECTED") return;
       checkExtract(extracted);
-      const transformed = await post("transformer", "/transform", { transactions: extracted.transactions });
-      checkTransform(transformed, extracted.transactions.length);
-
-      // Bad dataset gate: too many bad rows means the source is broken, so
-      // load nothing rather than a misleading fraction of it.
-      const quality = assessBatch(extracted, transformed, config.maxRejectRatio);
-      if (!quality.ok) {
-        const reasonText = Object.entries(quality.reasons).map(([k, v]) => `${k}: ${v}`).join(", ");
-        log.warn("batch_rejected", {
+      const transformed = await post("transformer", "/transform", {
+        transactions: extracted.transactions,
+        extraction: {
           run_id: extracted.run_id,
-          total: quality.total,
-          bad: quality.bad,
-          percent: quality.percent,
-          max_percent: Math.round(config.maxRejectRatio * 100),
-          reasons: quality.reasons,
-        });
-        await notify(
-          "ETL run neglected: bad dataset",
-          `run ${extracted.run_id}: ${quality.bad}/${quality.total} rows bad (${quality.percent}%, limit ${Math.round(config.maxRejectRatio * 100)}%), nothing loaded [${reasonText}]`
-        );
-        return;
-      }
-      const loaded = await post("loader", "/load", {
-        run_id: extracted.run_id,
-        transactions: transformed.transactions,
+          batch_id: extracted.batch_id,
+          batch_window: extracted.batch_window,
+          rows_rejected: extracted.rows_rejected,
+        },
       });
-      checkLoad(loaded, transformed.transactions.length);
+      checkTransform(transformed, extracted.transactions.length);
+      // A REJECTED handover is still sent: the loader's pre-load check records
+      // the rejected batch (etl_batches, load_log) and writes no data.
+      const loaded = await post("loader", "/load", { run_id: id, handover: transformed.handover, tables: transformed.tables });
+      checkLoad(loaded);
 
-      // CSV rows the extractor could not map count as rejected too.
-      const allRejected = [...(extracted.rejected || []), ...transformed.rejected];
-      const reasons = {};
-      for (const r of allRejected) reasons[r.reason] = (reasons[r.reason] || 0) + 1;
-      const reasonText = allRejected.length ? ` [${Object.entries(reasons).map(([k, v]) => `${k}: ${v}`).join(", ")}]` : "";
-      const summary = `run ${extracted.run_id}: extracted ${extracted.rows}, loaded ${loaded.inserted}, duplicates ${loaded.skipped_duplicates}, rejected ${allRejected.length}${reasonText} (${Date.now() - startedAt}ms)`;
-      log.info("pipeline_ok", {
-        run_id: extracted.run_id,
-        inserted: loaded.inserted,
-        skipped: loaded.skipped_duplicates,
-        rejected: allRejected.length,
-        reasons,
-        duration_ms: Date.now() - startedAt,
-      });
-      await notify("ETL run completed", summary);
+      const result = outcome(id, extracted, transformed, loaded, Date.now() - startedAt);
+      log[result.level](result.event, result.fields);
+      if (result.subject) await notify(result.subject, result.body);
     } catch (err) {
-      log.error("pipeline_failed", { message: err.message, duration_ms: Date.now() - startedAt });
-      await notify("ETL run failed", err.message);
+      log.error("pipeline_failed", { run_id: id, message: err.message, duration_ms: Date.now() - startedAt });
+      await notify("ETL run failed", `run ${id}: ${err.message}`);
     }
   }
 

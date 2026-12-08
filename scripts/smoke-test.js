@@ -1,27 +1,30 @@
-// End-to-end smoke test (Issue 7, Day 7): extract -> transform -> load
-// against fixture data, asserting row counts and cross-run duplicate
-// protection. Requires the stack to be running (.\start-etl.ps1).
+// End-to-end smoke test: extract -> transform -> load against fixture data,
+// through the real running services. Requires the stack to be running
+// (.\start-etl.ps1 or npm run tui, a).
 //
 //   npm run smoke
 //
 // How it works:
-//   1. Writes the fixture rows to logs\smoke\fixture.csv and starts a
+//   1. Writes 21 fixture sales to logs\smoke\fixture.csv and starts a
 //      throwaway extractor on port 3099 with CSV_PATH pointing at it and
 //      LOG_DIR=logs\smoke, so the real .env, CSV, ports, and service logs
 //      stay untouched.
 //   2. Drives the REAL transformer (3002) and loader (3003) over HTTP.
-//   3. Asserts: 3 fixture rows -> 2 valid + 1 rejected; loading the same rows
-//      again under a different run_id inserts 0 and skips 2; exactly 2
-//      SMOKE- rows exist in the database no matter how often you rerun.
-//   4. Asserts the structured event logs received the run (logs\*.jsonl,
-//      one JSON object per line).
+//   3. Asserts: Stage 1 hands over a batch id and window; Stage 2 turns 21
+//      rows into 20 + 1 rejected (C-02 invalid_amount, 4.8% bad: still
+//      APPROVED) and shapes the star schema tables; Stage 3 loads the batch
+//      (or skips it when an earlier smoke run already did), skips it again
+//      under a new run_id, and a forced reload changes nothing.
+//   4. Asserts the warehouse holds exactly 20 SMOKE- sales however often you
+//      rerun, the batch is SUCCESS, load_log has one row per table, and the
+//      structured event logs (logs\*.jsonl) received the run.
 //
-// Fixture rows keep fixed timestamps so their dedupe_hash never changes:
-// rerunning the test is what proves "inserted only once".
+// The fixture is fixed (dates, ids, amounts), so its batch id never changes:
+// rerunning the test is what proves "loaded only once". Its sales are in
+// January 2026 at STORE-SMOKE, apart from the demo data.
 
 "use strict";
 
-const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
@@ -32,6 +35,8 @@ const Database = require("better-sqlite3");
 
 const projectRoot = path.resolve(__dirname, "..");
 
+const { runId } = require(path.join(projectRoot, "services", "shared", "ids"));
+
 let config;
 try {
   config = require(path.join(projectRoot, "services", "shared", "config"));
@@ -40,11 +45,16 @@ try {
   process.exit(1);
 }
 
+const SMOKE_SALES = 20;
 const FIXTURE_CSV = [
-  "id,amount,currency,timestamp",
-  "SMOKE-001,10.00,USD,2026-01-01T12:00:00.000Z",
-  "SMOKE-002,5.25,USD,2026-01-01T12:05:00.000Z",
-  "SMOKE-BAD,not-a-number,USD,2026-01-01T12:10:00.000Z",
+  "id,timestamp,amount,currency,store_id,cashier_id,payment_method,discount,items",
+  ...Array.from({ length: SMOKE_SALES }, (_, i) => {
+    const n = String(i + 1).padStart(3, "0");
+    const qty = 1 + (i % 3);
+    return `SMOKE-${n},2026-01-01T${String(1 + i).padStart(2, "0")}:00:00.000Z,${(qty * 149).toFixed(2)},PHP,STORE-SMOKE,C-900,${["cash", "gcash", "maya", "card"][i % 4]},0.00,` +
+      `"[{""sku"":""SMK-001"",""name"":""Smoke Test Salsa"",""qty"":${qty},""unit_price"":""149.00""}]"`;
+  }),
+  `SMOKE-BAD,2026-01-01T23:00:00.000Z,not-a-number,PHP,STORE-SMOKE,C-900,cash,0.00,"[]"`,
   "",
 ].join("\n");
 const TEMP_EXTRACTOR_PORT = 3099;
@@ -157,19 +167,10 @@ async function cleanup() {
   await stopTempExtractor(child);
 }
 
-function countSmokeRows() {
+function query(sql, ...args) {
   const db = new Database(config.dbPath, { readonly: true });
   try {
-    return db.prepare(`SELECT COUNT(*) AS n FROM transactions WHERE external_id LIKE 'SMOKE-%'`).get().n;
-  } finally {
-    db.close();
-  }
-}
-
-function getRun(runId) {
-  const db = new Database(config.dbPath, { readonly: true });
-  try {
-    return db.prepare("SELECT run_id, rows_in, rows_out FROM etl_runs WHERE run_id = ?").get(runId);
+    return db.prepare(sql).get(...args);
   } finally {
     db.close();
   }
@@ -216,59 +217,72 @@ async function main() {
       extractorUp ? "healthy" : tailFile(path.join(SMOKE_LOG_DIR, "extractor.err.log")));
     if (!extractorUp) return;
 
-    // 2. extract
+    // 2. Stage 1: extract
     const extract = await request("POST", `${extractorUrl}/extract`, {});
-    check("extract: fixture returns 3 rows",
-      extract.status === 200 && extract.data && extract.data.rows === 3 && extract.data.transactions.length === 3,
-      `status=${extract.status} rows=${extract.data ? extract.data.rows : "n/a"}`);
-    if (extract.status !== 200 || !extract.data) return;
-    const runA = extract.data.run_id;
+    const e = extract.data || {};
+    check(`extract: ${SMOKE_SALES + 1} rows with a batch id and window`,
+      extract.status === 200 && e.rows === SMOKE_SALES + 1 && /^BATCH_\d{8}_[0-9a-f]{10}$/.test(e.batch_id || "") && Boolean(e.batch_window),
+      `status=${extract.status} rows=${e.rows} batch=${e.batch_id}`);
+    if (extract.status !== 200 || !Array.isArray(e.transactions)) return;
 
-    // 3. transform
-    const transform = await request("POST", `${transformerUrl}/transform`, { transactions: extract.data.transactions });
+    // 3. Stage 2: transform, validate, shape, hand over
+    const extraction = { run_id: e.run_id, batch_id: e.batch_id, batch_window: e.batch_window, rows_rejected: e.rows_rejected };
+    const transform = await request("POST", `${transformerUrl}/transform`, { transactions: e.transactions, extraction });
     const t = transform.data || {};
-    check("transform: 3 in -> 2 out + 1 rejected (invalid_amount)",
-      t.rows_in === 3 && t.rows_out === 2 && Array.isArray(t.rejected) &&
-        t.rejected.length === 1 && t.rejected[0].reason === "invalid_amount",
-      `rows_in=${t.rows_in} rows_out=${t.rows_out} rejected=${Array.isArray(t.rejected) ? t.rejected.length : "n/a"}`);
-    if (!Array.isArray(t.transactions) || t.transactions.length !== 2) return;
+    check(`transform: ${SMOKE_SALES + 1} in -> ${SMOKE_SALES} out + 1 rejected (C-02 invalid_amount)`,
+      t.rows_in === SMOKE_SALES + 1 && t.rows_out === SMOKE_SALES && Array.isArray(t.rejected) &&
+        t.rejected.length === 1 && t.rejected[0].reason === "invalid_amount" && t.rejected[0].rule_id === "C-02",
+      `rows_in=${t.rows_in} rows_out=${t.rows_out} rejected=${Array.isArray(t.rejected) ? t.rejected.map((r) => r.rule_id).join(",") : "n/a"}`);
+    check("transform: handover APPROVED for the same batch, star schema tables shaped",
+      t.status === "APPROVED" && t.handover && t.handover.batch_id === e.batch_id && t.tables &&
+        t.tables.fact_sales.length === SMOKE_SALES && t.tables.dim_store.length === 1,
+      `status=${t.status} batch=${t.handover && t.handover.batch_id}`);
+    if (!t.handover || !t.tables) return;
 
-    // 4. load A: fresh database inserts 2, a rerun skips 2 - both are correct.
-    const before = countSmokeRows();
-    const loadA = await request("POST", `${loaderUrl}/load`, { run_id: runA, transactions: t.transactions });
+    // 4. Stage 3: load A - a new batch loads, one an earlier smoke run loaded is skipped.
+    const known = query("SELECT status FROM etl_batches WHERE batch_id = ?", e.batch_id);
+    const loadA = await request("POST", `${loaderUrl}/load`, { run_id: runId("SMOKE"), handover: t.handover, tables: t.tables });
     const a = loadA.data || {};
-    const expectedInsert = before === 0 ? 2 : 0;
-    check("load A: inserts only the rows the database is missing",
-      loadA.status === 200 && a.inserted === expectedInsert && a.skipped_duplicates === 2 - expectedInsert,
-      `before=${before} inserted=${a.inserted} skipped=${a.skipped_duplicates}`);
+    const wantA = known ? "SKIPPED" : "SUCCESS";
+    check(`load A: ${known ? "batch already loaded by an earlier run -> SKIPPED" : "new batch -> SUCCESS, every check passes"}`,
+      loadA.status === 200 && a.status === wantA && (known || (a.post_load && a.post_load.result === "PASS")),
+      `status=${a.status} pre=${a.pre_load && a.pre_load.result} post=${a.post_load ? a.post_load.result : "-"}`);
 
-    // 5. load B: the same rows under a fresh run_id -> pure duplicate.
-    const runB = `smoke-${crypto.randomUUID()}`;
-    const loadB = await request("POST", `${loaderUrl}/load`, { run_id: runB, transactions: t.transactions });
+    // 5. load B: the same batch under a fresh run_id -> duplicate, nothing written.
+    const loadB = await request("POST", `${loaderUrl}/load`, { run_id: runId("SMOKE"), handover: t.handover, tables: t.tables });
     const b = loadB.data || {};
-    check("load B: same rows again -> 0 inserted, 2 skipped",
-      loadB.status === 200 && b.inserted === 0 && b.skipped_duplicates === 2,
-      `inserted=${b.inserted} skipped=${b.skipped_duplicates}`);
+    const dup = b.pre_load && b.pre_load.checks.find((c) => c.check === "duplicate_batch");
+    check("load B: same batch again -> SKIPPED by the duplicate_batch check",
+      loadB.status === 200 && b.status === "SKIPPED" && dup && dup.result === "SKIP", `status=${b.status}`);
 
-    // 6. database state
-    const count = countSmokeRows();
-    check("database holds exactly 2 SMOKE- rows", count === 2, `count=${count}`);
-    const runBRow = getRun(runB);
-    check("etl_runs recorded the duplicate run with rows_out=0",
-      Boolean(runBRow) && runBRow.rows_out === 0, runBRow ? `rows_out=${runBRow.rows_out}` : "missing");
+    // 6. load C: forced reload -> every row unchanged (reruns are idempotent).
+    const runC = runId("SMOKE");
+    const loadC = await request("POST", `${loaderUrl}/load`, { run_id: runC, handover: t.handover, tables: t.tables, force: true });
+    const c = loadC.data || {};
+    const sales = (c.tables && c.tables.fact_sales) || {};
+    check(`load C: forced reload -> ${SMOKE_SALES} sales unchanged, 0 inserted`,
+      loadC.status === 200 && c.status === "SUCCESS" && sales.inserted === 0 && sales.unchanged === SMOKE_SALES,
+      `status=${c.status} inserted=${sales.inserted} unchanged=${sales.unchanged}`);
 
-    // 7. structured event logs (Issue 7)
+    // 7. warehouse state
+    const count = query("SELECT COUNT(*) AS n FROM fact_sales WHERE transaction_id LIKE 'SMOKE-%'").n;
+    check(`warehouse holds exactly ${SMOKE_SALES} SMOKE- sales`, count === SMOKE_SALES, `count=${count}`);
+    const batch = query("SELECT status, records_received, records_loaded, records_rejected FROM etl_batches WHERE batch_id = ?", e.batch_id);
+    check("etl_batches: batch SUCCESS and received = loaded + rejected",
+      Boolean(batch) && batch.status === "SUCCESS" && batch.records_received === batch.records_loaded + batch.records_rejected,
+      batch ? `${batch.status} ${batch.records_received} = ${batch.records_loaded} + ${batch.records_rejected}` : "missing");
+    const logRows = query("SELECT COUNT(*) AS n FROM load_log WHERE run_id = ?", runC).n;
+    check("load_log: one row per target table for the forced run", logRows === 7, `rows=${logRows}`);
+
+    // 8. structured event logs
     const loaderLog = readJsonl(path.join(config.logDir, "loader.jsonl"));
     check("loader.jsonl: every line is one JSON event",
       loaderLog.lines.length > 0 && loaderLog.allParse, `${loaderLog.lines.length} lines`);
-    const loadLines = loaderLog.lines.filter(
-      (line) => line.includes('"event":"load"') && line.includes(`"run_id":"${runA}"`)
-    );
-    check("loader.jsonl: exactly one load line for the smoke run_id",
-      loadLines.length === 1, `lines=${loadLines.length}`);
+    const loadLines = loaderLog.lines.filter((line) => line.includes('"event":"load"') && line.includes(`"run_id":"${runC}"`));
+    check("loader.jsonl: exactly one load line for the forced run", loadLines.length === 1, `lines=${loadLines.length}`);
     const smokeExtractorLog = readJsonl(path.join(SMOKE_LOG_DIR, "extractor.jsonl"));
     check("fixture extractor logged the extract (logs\\smoke\\extractor.jsonl)",
-      smokeExtractorLog.allParse && smokeExtractorLog.lines.some((line) => line.includes(`"run_id":"${runA}"`)),
+      smokeExtractorLog.allParse && smokeExtractorLog.lines.some((line) => line.includes(`"run_id":"${e.run_id}"`)),
       `${smokeExtractorLog.lines.length} lines`);
   } finally {
     await cleanup();

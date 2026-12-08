@@ -8,8 +8,9 @@
 
 "use strict";
 
+const { parseTz, formatTz } = require("../shared/time");
+
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const TZ_RE = /^([+-])(\d{2}):(\d{2})$/;
 
 function parseDate(date) {
   const m = typeof date === "string" && DATE_RE.exec(date);
@@ -19,23 +20,6 @@ function parseDate(date) {
   // Rejects 2026-02-30 and friends, which Date would silently roll over.
   if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== mo - 1 || probe.getUTCDate() !== d) return null;
   return { y, mo, d };
-}
-
-// "+08:00" -> 480, "Z" -> 0, invalid -> null.
-function parseTz(tz) {
-  if (tz === "Z") return 0;
-  const m = typeof tz === "string" && TZ_RE.exec(tz);
-  if (!m) return null;
-  const hours = Number(m[2]);
-  const minutes = Number(m[3]);
-  if (hours > 14 || minutes > 59) return null;
-  return (m[1] === "-" ? -1 : 1) * (hours * 60 + minutes);
-}
-
-function formatTz(offsetMinutes) {
-  const sign = offsetMinutes < 0 ? "-" : "+";
-  const abs = Math.abs(offsetMinutes);
-  return `${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
 }
 
 // -> { start, end, tz } as ISO strings, or { error } with a message.
