@@ -138,7 +138,7 @@ async function extractStep() {
   const source = INPUT || CSV;
   const body = { ...(SINCE ? { since: SINCE } : {}), ...(FORCE ? { force: true } : {}) };
   if (source) body.file = path.relative(config.projectRoot, path.resolve(process.cwd(), source));
-  header(2, `Extractor: read ${source || "the CSV"} (Stage 1)`);
+  header(2, `Extractor: read ${source || "its current source (TUI key v / npm run source)"} (Stage 1)`);
   const extracted = await call("POST", "extractor", "/extract", body);
   return { cases: INPUT ? readInput(INPUT).cases : null, extracted };
 }

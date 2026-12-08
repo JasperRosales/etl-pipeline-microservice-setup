@@ -6,6 +6,7 @@
 const path = require("path");
 const { c, ANSI, accent, box, tail, wrap, short, spin, fmtUptime, ago, status } = require("./term");
 const { formatEvent } = require("../../services/shared/log-format");
+const { currentSource } = require("../../services/extractor/source");
 
 const shortBatch = (id) => (id ? `…${String(id).slice(-6)}` : "");
 // The extractor's counts: "410 loaded · 2 rejected · 0 duplicate".
@@ -112,7 +113,10 @@ function servicesView({ state, svc, config, W, height }) {
     const wide = W >= 70;
     return `${name} ${dot} ${wide ? `${port} ` : ""}${c.dim(fmtUptime(h.uptime).padEnd(5))} ${indicator(config.logDir, n)}`;
   });
-  const top = box("Services", c.dim(`review ≥${Math.round(config.reviewRejectRatio * 100)}% · reject ≥${Math.round(config.maxRejectRatio * 100)}% bad rows`), rows, W);
+  // The file the extractor reads (key v): highlighted when it is not CSV_PATH.
+  const src = currentSource(config);
+  const srcText = src.chosen ? c.yellow(`source ${src.rel.replace(/^data\//, "")}`) : c.dim(`source ${src.rel.replace(/^data\//, "")}`);
+  const top = box("Services", `${srcText}${c.dim(` · review ≥${Math.round(config.reviewRejectRatio * 100)}% · reject ≥${Math.round(config.maxRejectRatio * 100)}%`)}`, rows, W);
 
   const selName = svc.SERVICES[state.sel];
   const selPid = pids[selName];

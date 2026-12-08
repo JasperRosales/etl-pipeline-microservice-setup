@@ -1,7 +1,9 @@
 // Extractor service (port 3001) - POST /extract, GET /health.
 // Contract: docs/http-contract.md section 5.
 //
-//   POST /extract {}                                       the POS CSV at CSV_PATH
+//   POST /extract {}                                       the current source: the file picked
+//                                                          with TUI key v / npm run source,
+//                                                          else the POS CSV at CSV_PATH (source.js)
 //   POST /extract { "since": "2026-10-12T00:00:00Z" }      only rows at or after it
 //   POST /extract { "file": "data/samples/csv/clean.csv" } another source under data/
 //                                                          (.csv, or .json raw transactions)
@@ -28,25 +30,13 @@ const { start, sendError } = require("../shared/app");
 const { runId } = require("../shared/ids");
 const { extractGated } = require("./gate");
 const { openLookup } = require("./warehouse");
+const { currentSource, resolveDataFile } = require("./source");
 
 // 2026-10-01T02:54:09.000Z -> 2026-10-01T02:54:09Z (whole seconds only).
 const isoShort = (iso) => iso.replace(/\.000Z$/, "Z");
 
 start("extractor", (app, ctx) => {
   const { config, log } = ctx;
-
-  const dataDir = path.join(config.projectRoot, "data");
-
-  // A source other than CSV_PATH: a .csv or .json file inside data/ only.
-  function sourceFile(value) {
-    if (value === undefined) return { file: config.csvPath };
-    if (typeof value !== "string" || !value.trim()) return { error: "file must be a path under data/" };
-    const file = path.resolve(config.projectRoot, value);
-    const rel = path.relative(dataDir, file);
-    if (rel.startsWith("..") || path.isAbsolute(rel)) return { error: "file must be inside the project's data/ folder" };
-    if (![".csv", ".json"].includes(path.extname(file).toLowerCase())) return { error: "file must be a .csv or .json file" };
-    return { file };
-  }
 
   app.post("/extract", async (req, res) => {
     const body = req.body || {};
@@ -62,7 +52,8 @@ start("extractor", (app, ctx) => {
       since = new Date(body.since).toISOString();
     }
     if (body.force !== undefined && typeof body.force !== "boolean") return sendError(res, 400, "invalid_request", "force must be true or false");
-    const { file, error } = sourceFile(body.file);
+    // No file: the source picked with TUI key v / npm run source, else CSV_PATH.
+    const { file, error } = body.file === undefined ? currentSource(config) : resolveDataFile(config, body.file);
     if (error) return sendError(res, 400, "invalid_request", error);
 
     const now = new Date();

@@ -1,8 +1,9 @@
-// Seeds the warehouse from CSV_PATH without the services running.
+// Seeds the warehouse from the extractor's current source (the file picked
+// with TUI key v / npm run source, else CSV_PATH) without the services running.
 //
 //   npm run db:seed                          load the CSV (nothing to do if this exact batch is already loaded)
 //   npm run db:seed -- --force               reload the batch anyway (idempotent: rows come back unchanged)
-//   npm run db:seed -- --csv <file>          seed another CSV, e.g. one of data/samples/csv/
+//   npm run db:seed -- --csv <file>          seed another file (.csv or .json) this once
 //   npm run db:reset                         empty the warehouse first, then load the CSV
 //   npm run db:clear                         only empty it (scripts/clear-db.js)
 //
@@ -28,6 +29,7 @@ const config = require("../services/shared/config");
 const { runId } = require("../services/shared/ids");
 const { extractGated } = require("../services/extractor/gate");
 const { openLookup } = require("../services/extractor/warehouse");
+const { currentSource } = require("../services/extractor/source");
 const { transformHandover } = require("../services/transformer/handover");
 const { ensureSchema, openWarehouse } = require("../services/loader/schema");
 const { runLoad } = require("../services/loader/store");
@@ -45,7 +47,7 @@ class Blocked extends Error {}
 class NothingToDo extends Error {}
 
 function parseArgs(argv) {
-  const opts = { reset: false, force: false, csv: config.csvPath };
+  const opts = { reset: false, force: false, csv: currentSource(config).file };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--reset") opts.reset = true;
