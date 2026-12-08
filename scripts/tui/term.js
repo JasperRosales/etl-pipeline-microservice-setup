@@ -56,7 +56,8 @@ function tail(file, max) {
     const fd = fs.openSync(file, "r");
     fs.readSync(fd, buf, 0, len, st.size - len);
     fs.closeSync(fd);
-    return buf.toString("utf8").split(/\r?\n/).filter(Boolean).slice(-max);
+    // NUL padding comes from a log cleared under a running service (lib/logs.js).
+    return buf.toString("utf8").replace(/\0+/g, "").split(/\r?\n/).filter(Boolean).slice(-max);
   } catch {
     return [];
   }

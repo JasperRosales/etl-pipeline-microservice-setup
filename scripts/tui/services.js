@@ -88,8 +88,12 @@ function createServices(config, state, render) {
   }
 
   function spawnDetached(dir, outFile, errFile) {
-    const out = fs.openSync(outFile, "w");
-    const err = fs.openSync(errFile, "w");
+    // A fresh log per start, written in append mode so clearing the logs
+    // under a running service (key L) leaves no NUL-padded gap.
+    fs.writeFileSync(outFile, "");
+    fs.writeFileSync(errFile, "");
+    const out = fs.openSync(outFile, "a");
+    const err = fs.openSync(errFile, "a");
     const child = spawn(NODE, ["index.js"], { cwd: dir, detached: true, stdio: ["ignore", out, err] });
     fs.closeSync(out);
     fs.closeSync(err);
