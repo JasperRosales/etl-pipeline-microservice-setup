@@ -2,12 +2,13 @@
 // Contract: docs/http-contract.md section 5.
 //
 // Reads the POS transactions CSV at CSV_PATH (default ./data/transactions.csv),
-// normalizes the rows into the raw Transaction shape, and mints the run_id
-// that the scheduler threads through the pipeline into POST /load.
+// normalizes the rows into the raw Transaction shape, and returns them with
+// the extraction metadata (batch.js): extraction run ID (EXT_...), batch ID
+// and window, counts, timings and validation results.
 //
 // The file is read fresh on every request, so rows appended between runs are
-// picked up by the next run; already-loaded rows are skipped by the loader's
-// dedupe_hash. CSV format: services/extractor/csv.js.
+// picked up by the next run. An unchanged file keeps its batch ID, so the
+// loader skips it as a duplicate batch. CSV format: services/extractor/csv.js.
 // Rows that do not normalize cleanly are passed through; the transformer rejects
 // them with a reason (that is the contract's division of labor). The one
 // exception is a row with the wrong number of cells: its values cannot be
@@ -15,10 +16,9 @@
 
 "use strict";
 
-const crypto = require("crypto");
 const { start, sendError } = require("../shared/app");
-const { readCsvRows, filterSince } = require("./csv");
-const { toTransaction } = require("./normalize");
+const { runId } = require("../shared/ids");
+const { extractBatch } = require("./batch");
 
 start("extractor", (app, ctx) => {
   const { config, log } = ctx;
@@ -37,15 +37,26 @@ start("extractor", (app, ctx) => {
       since = new Date(body.since).toISOString();
     }
 
-    const runId = crypto.randomUUID();
+    const now = new Date();
+    const id = runId("EXT", now);
     try {
-      const { rows, rejected } = readCsvRows(config.csvPath);
-      const transactions = filterSince(rows, since).map(toTransaction);
-      if (rejected.length) log.warn("extract_rejected", { run_id: runId, rejected });
-      log.info("extract", { run_id: runId, rows: transactions.length, rejected: rejected.length, file: config.csvPath });
-      res.json({ run_id: runId, rows: transactions.length, transactions, rejected });
+      const batch = extractBatch(config.csvPath, { since, now, id });
+      if (batch.rejected.length) log.warn("extract_rejected", { run_id: id, batch_id: batch.batch_id, rejected: batch.rejected });
+      log.info("extract", {
+        run_id: id,
+        batch_id: batch.batch_id,
+        status: batch.status,
+        rows_read: batch.rows_read,
+        rows: batch.rows,
+        rejected: batch.rows_rejected,
+        window_start: batch.batch_window.start,
+        window_end: batch.batch_window.end,
+        duration_ms: batch.duration_ms,
+        file: config.csvPath,
+      });
+      res.json(batch);
     } catch (err) {
-      log.error("extract_failed", { run_id: runId, message: err.message });
+      log.error("extract_failed", { run_id: id, status: "REJECTED", error_code: "source_unreadable", message: err.message });
       sendError(res, 500, "internal_error", `CSV extract failed: ${err.message}`);
     }
   });

@@ -27,6 +27,7 @@
 
 "use strict";
 
+const crypto = require("crypto");
 const fs = require("fs");
 
 const REQUIRED_COLUMNS = ["id", "timestamp", "amount", "currency"];
@@ -156,7 +157,9 @@ function readCsvRows(file) {
     throw new Error(`cannot read CSV file ${file}: ${err.message}`);
   }
   if (text.includes("\uFFFD")) throw new Error(`CSV file ${file} is not valid UTF-8; save it as "CSV UTF-8"`);
-  return csvToRows(text);
+  // checksum identifies this exact file content; it feeds the batch ID.
+  const checksum = crypto.createHash("sha256").update(text).digest("hex");
+  return { ...csvToRows(text), checksum };
 }
 
 // Keeps rows at or after `since` (ISO string). Rows without a parseable

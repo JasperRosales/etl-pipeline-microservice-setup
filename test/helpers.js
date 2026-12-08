@@ -18,7 +18,7 @@ function tempDir(prefix) {
 function isolatedEnv(overrides = {}) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (/^(PORT_|SCHEDULER_PORT|DB_PATH|LOG_DIR|ETL_CRON|CSV_PATH|MAX_REJECT_RATIO)/.test(key)) delete env[key];
+    if (/^(PORT_|SCHEDULER_PORT|DB_PATH|LOG_DIR|ETL_CRON|CSV_PATH|MAX_REJECT_RATIO|REVIEW_REJECT_RATIO|LOAD_REJECT_TOLERANCE|LOAD_MAX_ATTEMPTS|MIN_FREE_DISK_MB|BUSINESS_TZ|ETL_REVIEWER)/.test(key)) delete env[key];
   }
   return {
     ...env,

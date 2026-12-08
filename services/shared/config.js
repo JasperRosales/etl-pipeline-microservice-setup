@@ -49,6 +49,29 @@ function ratio(name, fallback) {
   return value;
 }
 
+// Number in [min, max] (an integer when integer is true), or the fallback.
+function number(name, fallback, min, max, integer = false) {
+  const raw = (process.env[name] || "").trim();
+  if (raw === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) {
+    problems.push(`${name} must be ${integer ? "an integer" : "a number"} from ${min} to ${max} (got "${raw}").`);
+    return fallback;
+  }
+  return value;
+}
+
+// UTC offset such as "+08:00" or "Z", or the fallback.
+function offset(name, fallback) {
+  const raw = (process.env[name] || "").trim();
+  if (raw === "") return fallback;
+  if (raw !== "Z" && !/^[+-](0\d|1[0-4]):[0-5]\d$/.test(raw)) {
+    problems.push(`${name} must be a UTC offset such as "+08:00" or "Z" (got "${raw}").`);
+    return fallback;
+  }
+  return raw;
+}
+
 // Present value or fallback.
 function optional(name, fallback) {
   const raw = (process.env[name] || "").trim();
@@ -77,10 +100,30 @@ const config = {
   dbPath: fromRoot(optional("DB_PATH", "./data/pos.db")),
   logDir: fromRoot(optional("LOG_DIR", "./logs")),
   etlCron: optional("ETL_CRON", "*/30 * * * * *"), // every 30 seconds (6-field, seconds first)
-  // Neglect a whole batch when this share of its rows is bad (0.6 = 60%).
+  // Stage 2 acceptance (docs/transformer.md section 10): below
+  // reviewRejectRatio bad rows the batch is APPROVED, from it up to
+  // maxRejectRatio it is held for MANUAL REVIEW, at maxRejectRatio or more it
+  // is REJECTED and nothing is loaded.
+  reviewRejectRatio: ratio("REVIEW_REJECT_RATIO", 0.05),
   maxRejectRatio: ratio("MAX_REJECT_RATIO", 0.6),
+  // Stage 3 acceptance: share of received rows the
+  // load may reject (constraint violations) before the batch is rolled back.
+  loadRejectTolerance: number("LOAD_REJECT_TOLERANCE", 0.01, 0, 0.5),
+  // A batch that failed and was rolled back is retried on the next scheduler
+  // tick until it has been attempted this many times.
+  loadMaxAttempts: number("LOAD_MAX_ATTEMPTS", 3, 1, 10, true),
+  // Pre-load storage check: free space needed on the database's disk.
+  minFreeDiskMb: number("MIN_FREE_DISK_MB", 50, 0, 1_000_000),
+  // Business time zone: sale dates, dim_date and dashboard days use it.
+  businessTz: offset("BUSINESS_TZ", "+08:00"),
   csvPath: fromRoot(optional("CSV_PATH", "./data/transactions.csv")), // extractor source file
 };
+
+if (config.reviewRejectRatio >= config.maxRejectRatio) {
+  problems.push(
+    `REVIEW_REJECT_RATIO (${config.reviewRejectRatio}) must be lower than MAX_REJECT_RATIO (${config.maxRejectRatio}).`
+  );
+}
 
 if (problems.length > 0) {
   const where = fs.existsSync(envFile) ? envFile : `${envFile} (missing)`;
