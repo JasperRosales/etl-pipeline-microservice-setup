@@ -1,76 +1,108 @@
-// Loader validation (services/loader/store.js): every column it writes is type-checked.
+// Load contract (services/loader/contract.js): what POST /load accepts and
+// what every handover row must look like.
 
 "use strict";
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { loadRequestProblem } = require("../services/loader/store");
-const { dedupeHash } = require("../services/transformer/validate");
+const { loadRequestProblem, rowProblem, unknownColumns, naturalKey } = require("../services/loader/contract");
+const { TARGET_TABLES } = require("../services/loader/schema");
 
-function tx(overrides = {}) {
-  const base = { external_id: "A", source: "csv", amount_minor: 100, currency: "PHP", transaction_ts: "2026-10-01T00:00:00.000Z", payload: {} };
-  const t = { ...base, ...overrides };
-  return { ...t, dedupe_hash: overrides.dedupe_hash ?? dedupeHash(t) };
+function request(overrides = {}) {
+  const tables = Object.fromEntries(TARGET_TABLES.map((t) => [t, []]));
+  return {
+    run_id: "RUN_20261201_000000_abcd",
+    handover: {
+      status: "APPROVED",
+      batch_id: "BATCH_20261201_0123456789",
+      batch_window: { start: "2026-12-01T00:00:00.000Z", end: "2026-12-01T10:00:00.000Z" },
+      transformation_run_id: "TRN_20261201_000000_abcd",
+      parent_run_id: "EXT_20261201_000000_abcd",
+      records_output: 0,
+      control_totals: {},
+      code_version: "v0.2.0",
+      issues: [],
+    },
+    tables,
+    ...overrides,
+  };
 }
-const req = (transactions, run_id = "r1") => ({ run_id, transactions });
 
-test("accepts a valid batch, including an empty one", () => {
-  assert.equal(loadRequestProblem(req([tx()])), null);
-  assert.equal(loadRequestProblem(req([])), null);
+const sale = (overrides = {}) => ({
+  source: "csv",
+  transaction_id: "T-1",
+  date_key: 20261201,
+  sale_hour: 10,
+  store_id: "STORE-LIPA",
+  cashier_id: "C-101",
+  payment_method: "GCASH",
+  transaction_ts: "2026-12-01T02:00:00.000Z",
+  currency: "PHP",
+  gross_amount_minor: 29800,
+  discount_minor: 0,
+  net_amount_minor: 29800,
+  item_count: 2,
+  dedupe_hash: "a".repeat(64),
+  ...overrides,
 });
 
-test("run_id and transactions are required", () => {
+test("accepts a well-formed request, including an empty batch", () => {
+  assert.equal(loadRequestProblem(request()), null);
+  assert.equal(loadRequestProblem(request({ force: true })), null);
+});
+
+test("the request is an object with known fields and a valid run_id", () => {
   assert.match(loadRequestProblem(null), /JSON object/);
-  assert.match(loadRequestProblem({ transactions: [] }), /run_id/);
-  assert.match(loadRequestProblem(req([], "  ")), /run_id/);
-  assert.match(loadRequestProblem({ run_id: "r", transactions: "x" }), /must be an array/);
-});
-
-test("rows must be transformed (valid 64-hex dedupe_hash)", () => {
-  assert.match(loadRequestProblem(req([{ external_id: "A" }])), /missing dedupe_hash/);
-  assert.match(loadRequestProblem(req([null])), /missing dedupe_hash/);
-  assert.match(loadRequestProblem(req([tx({ dedupe_hash: "h1" })])), /64-character hex/);
-});
-
-test("run_id must be 1-100 letters, digits, '-' or '_'", () => {
-  for (const run_id of ["seed-1b2c", "b3f1c2d4-0000-4000-8000-000000000000", "smoke_1"]) {
-    assert.equal(loadRequestProblem(req([tx()], run_id)), null, run_id);
+  assert.match(loadRequestProblem([]), /JSON object/);
+  assert.match(loadRequestProblem(request({ transactions: [] })), /unknown field\(s\): transactions/);
+  for (const run_id of ["-lead", "has space", "semi;colon", "x".repeat(101), 7]) {
+    assert.match(loadRequestProblem(request({ run_id })), /run_id must be 1-100/, String(run_id));
   }
-  for (const run_id of ["-lead", "has space", "semi;colon", "x".repeat(101)]) {
-    assert.match(loadRequestProblem(req([tx()], run_id)), /run_id must be 1-100/, run_id);
-  }
+  assert.match(loadRequestProblem(request({ force: "yes" })), /force must be true or false/);
 });
 
-test("rejects unknown fields on the request and on each row", () => {
-  assert.match(loadRequestProblem({ ...req([tx()]), extra: 1 }), /unknown field\(s\): extra/);
-  const t = tx();
-  assert.match(loadRequestProblem(req([{ ...t, note: "x" }])), /transactions\[0\] has unknown field\(s\): note/);
+test("the handover carries status, ids, counts and control totals", () => {
+  const h = request().handover;
+  const withHandover = (patch) => request({ handover: { ...h, ...patch } });
+  assert.match(loadRequestProblem(request({ handover: undefined })), /handover must be an object/);
+  assert.match(loadRequestProblem(withHandover({ status: "OK" })), /handover.status must be one of: APPROVED, MANUAL_REVIEW, REJECTED/);
+  assert.match(loadRequestProblem(withHandover({ batch_id: "" })), /handover.batch_id/);
+  assert.match(loadRequestProblem(withHandover({ transformation_run_id: "a b" })), /handover.transformation_run_id/);
+  assert.match(loadRequestProblem(withHandover({ records_output: -1 })), /records_output/);
+  assert.match(loadRequestProblem(withHandover({ control_totals: null })), /control_totals/);
+  assert.match(loadRequestProblem(withHandover({ batch_window: "today" })), /batch_window/);
+  assert.match(loadRequestProblem(withHandover({ extra: 1 })), /handover has unknown field\(s\): extra/);
+  for (const status of ["APPROVED", "MANUAL_REVIEW", "REJECTED"]) assert.equal(loadRequestProblem(withHandover({ status })), null, status);
 });
 
-test("dedupe_hash must match the row's fields and be unique in the batch", () => {
-  assert.match(loadRequestProblem(req([tx({ dedupe_hash: "a".repeat(64) })])), /does not match its fields/);
-  // Edited after the transformer: same hash, different amount.
-  const t = tx();
-  assert.match(loadRequestProblem(req([{ ...t, amount_minor: 999 }])), /does not match its fields/);
-  assert.match(loadRequestProblem(req([t, t])), /transactions\[1\] repeats the dedupe_hash/);
+test("tables has exactly one array per target table, of objects", () => {
+  const { tables } = request();
+  assert.match(loadRequestProblem(request({ tables: [] })), /tables must be an object/);
+  const { dim_store, ...missing } = tables;
+  assert.match(loadRequestProblem(request({ tables: missing })), /missing array\(s\): dim_store/);
+  assert.match(loadRequestProblem(request({ tables: { ...tables, transactions: [] } })), /unknown table\(s\): transactions/);
+  assert.match(loadRequestProblem(request({ tables: { ...tables, fact_sales: [null] } })), /tables.fact_sales\[0\] must be an object/);
 });
 
-test("rows are checked with the transformer's full rules", () => {
-  assert.match(loadRequestProblem(req([tx({ transaction_ts: "2026-10-01" })])), /invalid_timestamp/);
-  assert.match(loadRequestProblem(req([tx({ payload: { items: [{ sku: "S", qty: 1, unit_price: "2.00" }] } })])), /amount_mismatch/);
+test("rowProblem type-checks every column a table writes", () => {
+  assert.equal(rowProblem("fact_sales", sale()), null);
+  assert.equal(rowProblem("fact_sales", sale({ store_id: null, cashier_id: undefined })), null, "optional lookups may be empty");
+  assert.match(rowProblem("fact_sales", sale({ transaction_ts: "2026-12-01" })), /transaction_ts has the wrong type/);
+  assert.match(rowProblem("fact_sales", sale({ sale_hour: 24 })), /sale_hour/);
+  assert.match(rowProblem("fact_sales", sale({ currency: "php" })), /currency/);
+  assert.match(rowProblem("fact_sales", sale({ net_amount_minor: 1.5 })), /net_amount_minor/);
+  assert.match(rowProblem("fact_sales", sale({ dedupe_hash: "h1" })), /dedupe_hash/);
+  assert.match(rowProblem("fact_sales", sale({ transaction_id: undefined })), /transaction_id is missing/);
+  assert.match(rowProblem("dim_date", { date_key: 20261301 }), /full_date|date_key/);
+  assert.match(rowProblem("dim_product", { product_id: "SAL-001", product_name: "Salsa", effective_from: "yesterday" }), /effective_from/);
+  assert.equal(rowProblem("dim_store", { store_id: "STORE-LIPA", store_name: "Lipa" }), null);
 });
 
-test("every written column is type-checked", () => {
-  const cases = [
-    [{ source: "" }, /invalid_source/],
-    [{ source: 5 }, /invalid_source/],
-    [{ external_id: "" }, /missing_external_id/],
-    [{ amount_minor: 1.5 }, /invalid_amount/],
-    [{ amount_minor: "100" }, /invalid_amount/],
-    [{ currency: "peso" }, /invalid_currency/],
-    [{ transaction_ts: "soon" }, /invalid_timestamp/],
-  ];
-  for (const [overrides, pattern] of cases) {
-    assert.match(loadRequestProblem(req([tx(), tx(overrides)])), new RegExp(`transactions\\[1\\].*${pattern.source}`), JSON.stringify(overrides));
-  }
+test("unknownColumns reports schema drift; naturalKey joins the match key", () => {
+  const { tables } = request();
+  assert.deepEqual(unknownColumns(tables), {});
+  tables.fact_sales.push({ ...sale(), loyalty_id: "L-1" });
+  assert.deepEqual(unknownColumns(tables), { fact_sales: ["loyalty_id"] });
+  assert.equal(naturalKey("fact_sales", sale()), "csv|T-1");
+  assert.equal(naturalKey("fact_sales_item", { source: "csv", transaction_id: "T-1", line_no: 2 }), "csv|T-1|2");
 });

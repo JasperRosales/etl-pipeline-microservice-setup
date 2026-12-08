@@ -62,41 +62,54 @@ function seed(env, ...args) {
   return spawnSync(process.execPath, [path.join(projectRoot, "scripts", "seed-db.js"), ...args], { cwd: projectRoot, env, encoding: "utf8" });
 }
 
-test("seed script loads correctly typed rows, is idempotent, and --reset empties first", () => {
+test("seed script loads the demo CSV into the star schema, reruns safely, and --reset empties first", () => {
   const { dbPath, env } = freshDb();
   const { rows: seedRows } = readCsvRows(path.join(projectRoot, "data", "transactions.csv"));
+  const n = seedRows.length;
 
   let r = seed(env);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, new RegExp(`inserted:\\s+${seedRows.length}`));
-  assert.match(r.stdout, /rejected:\s+0/);
+  assert.match(r.stdout, /stage 2:\s+APPROVED/);
+  assert.match(r.stdout, /load:\s+SUCCESS \/ APPROVED/);
+  assert.match(r.stdout, new RegExp(`fact_sales\\s+received\\s+${n}\\s+inserted\\s+${n}`));
+  assert.match(r.stdout, new RegExp(`sales in warehouse: ${n}`));
 
   const db = new Database(dbPath, { readonly: true });
   const types = db
-    .prepare(`SELECT DISTINCT typeof(external_id) AS id, source, typeof(amount_minor) AS amount, currency,
-                     typeof(transaction_ts) AS ts, typeof(dedupe_hash) AS hash, json_valid(payload_json) AS payload_ok
-              FROM transactions`)
+    .prepare(`SELECT DISTINCT typeof(transaction_id) AS id, source, typeof(net_amount_minor) AS amount, currency,
+                     typeof(date_key) AS date_key, typeof(transaction_ts) AS ts, length(dedupe_hash) AS hash
+              FROM fact_sales`)
     .all();
-  assert.deepEqual(types, [{ id: "text", source: "csv", amount: "integer", currency: "PHP", ts: "text", hash: "text", payload_ok: 1 }]);
-  const bad = db.prepare(`SELECT COUNT(*) AS n FROM transactions
+  assert.deepEqual(types, [{ id: "text", source: "csv", amount: "integer", currency: "PHP", date_key: "integer", ts: "text", hash: 64 }]);
+  const bad = db.prepare(`SELECT COUNT(*) AS n FROM fact_sales
                           WHERE transaction_ts NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'
-                             OR length(dedupe_hash) != 64`).get().n;
+                             OR net_amount_minor != gross_amount_minor - discount_minor`).get().n;
   assert.equal(bad, 0);
-  const first = db.prepare("SELECT external_id, amount_minor, json_extract(payload_json, '$.store_id') AS store FROM transactions WHERE external_id = 'SALSA-TX-00001'").get();
-  assert.deepEqual(first, { external_id: "SALSA-TX-00001", amount_minor: 47700, store: "STORE-LIPA" });
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM etl_runs WHERE run_id LIKE 'seed-%'").get().n, 1);
+  const first = db
+    .prepare(`SELECT f.transaction_id, f.net_amount_minor, s.store_id, p.payment_method, d.full_date
+              FROM fact_sales f JOIN dim_store s USING (store_key) JOIN dim_payment_method p USING (payment_method_key) JOIN dim_date d USING (date_key)
+              WHERE f.transaction_id = 'SALSA-TX-00001'`)
+    .get();
+  assert.deepEqual(first, { transaction_id: "SALSA-TX-00001", net_amount_minor: 47700, store_id: "STORE-LIPA", payment_method: "MAYA", full_date: "2026-10-01" });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM etl_runs WHERE run_id LIKE 'SEED_%'").get().n, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM load_log").get().n, 7, "one load_log row per target table");
   db.close();
 
   r = seed(env);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /inserted:\s+0/);
-  assert.match(r.stdout, new RegExp(`duplicates:\\s+${seedRows.length}`));
+  assert.match(r.stdout, /load:\s+SKIPPED/, "the same batch is not loaded twice");
+
+  r = seed(env, "--force");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, new RegExp(`fact_sales\\s+received\\s+${n}\\s+inserted\\s+0\\s+updated\\s+0\\s+unchanged\\s+${n}`));
 
   r = seed(env, "--reset");
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, new RegExp(`inserted:\\s+${seedRows.length}`));
+  assert.match(r.stdout, new RegExp(`fact_sales\\s+received\\s+${n}\\s+inserted\\s+${n}`));
   const db2 = new Database(dbPath, { readonly: true });
   assert.equal(db2.prepare("SELECT COUNT(*) AS n FROM etl_runs").get().n, 1);
+  assert.equal(db2.prepare("SELECT COUNT(*) AS n FROM fact_sales").get().n, n);
+  assert.equal(db2.prepare("SELECT COUNT(*) AS n FROM dim_store WHERE store_key = 0").get().n, 1, "the Unknown member survives a reset");
   assert.equal(db2.prepare("SELECT COUNT(*) AS n FROM notifications").get().n, 1);
   db2.close();
 });

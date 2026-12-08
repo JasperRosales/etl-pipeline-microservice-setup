@@ -1,73 +1,90 @@
-// Seeds the ETL database with correctly typed transactions (no services needed).
+// Seeds the warehouse from CSV_PATH without the services running.
 //
-//   npm run db:seed                 # load every row of CSV_PATH (default data/transactions.csv)
-//   npm run db:reset                # empty transactions, etl_runs and notifications first
+//   npm run db:seed                 # load the CSV (skipped if this exact batch is already loaded)
+//   npm run db:seed -- --force      # reload the batch anyway (idempotent: rows come back unchanged)
+//   npm run db:reset                # empty the warehouse first, then load the CSV
 //
-// Every row goes through the same code as a real pipeline run:
-//   extractor CSV reading + mapping (services/extractor/csv.js, normalize.js)
-//   -> transformer validation + dedupe hash (services/transformer/validate.js)
-//   -> loader validation + INSERT OR IGNORE (services/loader/store.js)
-// so seeded rows have exactly the pipeline's types: external_id TEXT,
-// source "csv", amount_minor INTEGER centavos, currency 3-letter
-// code, transaction_ts ISO 8601 UTC, payload_json the original POS row.
-// Rows the extractor or transformer rejects are listed with their reason and not loaded.
-// Rerunning is safe: duplicates are skipped by dedupe_hash.
+// Every row goes through the same code as a pipeline run:
+//   extraction   services/extractor/batch.js     (CSV reading, batch ID, metadata)
+//   transform    services/transformer/handover.js (rules, star-schema tables, decision)
+//   load         services/loader/store.js        (pre-load checks, one transaction, post-load checks)
+// so seeded data, load_log rows and batch records look exactly like a real run.
 
 "use strict";
 
-const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const Database = require("better-sqlite3");
 
 const config = require("../services/shared/config");
-const { readCsvRows } = require("../services/extractor/csv");
-const { toTransaction } = require("../services/extractor/normalize");
-const { transformBatch } = require("../services/transformer/validate");
-const { loadRequestProblem, loadBatch } = require("../services/loader/store");
+const { runId } = require("../services/shared/ids");
+const { extractBatch } = require("../services/extractor/batch");
+const { transformHandover } = require("../services/transformer/handover");
+const { ensureSchema, openWarehouse } = require("../services/loader/schema");
+const { runLoad } = require("../services/loader/store");
 
-async function main() {
+const RESET_SQL = `
+DELETE FROM fact_sales_item;
+DELETE FROM fact_sales;
+DELETE FROM dim_date;
+DELETE FROM dim_store WHERE store_key <> 0;
+DELETE FROM dim_cashier WHERE cashier_key <> 0;
+DELETE FROM dim_payment_method WHERE payment_method_key <> 0;
+DELETE FROM dim_product WHERE product_key <> 0;
+DELETE FROM stg_load_rows;
+DELETE FROM etl_batches;
+DELETE FROM etl_runs;
+DELETE FROM load_log;
+DELETE FROM load_rejects;
+DELETE FROM notifications;
+DROP TABLE IF EXISTS transactions;
+`;
+
+function main() {
   const args = new Set(process.argv.slice(2));
   for (const a of args) {
-    if (!["--reset"].includes(a)) throw new Error(`unknown option ${a} (only --reset is supported)`);
+    if (!["--reset", "--force"].includes(a)) throw new Error(`unknown option ${a} (use --reset or --force)`);
   }
-
   if (!fs.existsSync(config.dbPath)) {
     throw new Error(`database ${config.dbPath} does not exist - run "npm run db:init" first`);
   }
 
-  const { rows, rejected: csvRejected } = readCsvRows(config.csvPath);
-  const extracted = rows.map(toTransaction);
-  const transformed = transformBatch(extracted);
-  const runId = `seed-${crypto.randomUUID()}`;
+  const extracted = extractBatch(config.csvPath);
+  const transformed = transformHandover(extracted.transactions, {
+    extraction: { run_id: extracted.run_id, batch_id: extracted.batch_id, batch_window: extracted.batch_window, rows_rejected: extracted.rows_rejected },
+    config,
+  });
 
-  const problem = loadRequestProblem({ run_id: runId, transactions: transformed.transactions });
-  if (problem) throw new Error(`loader validation failed: ${problem}`); // would be a bug in the shared validators
-
-  const db = new Database(config.dbPath);
+  const db = openWarehouse(config.dbPath);
   try {
-    if (args.has("--reset")) {
-      db.exec("DELETE FROM transactions; DELETE FROM etl_runs; DELETE FROM notifications;");
-    }
-    const loaded = loadBatch(db, runId, transformed.transactions);
-    const summary = `run ${runId}: extracted ${extracted.length}, loaded ${loaded.inserted}, duplicates ${loaded.skipped_duplicates}, rejected ${csvRejected.length + transformed.rejected.length} (seed)`;
-    db.prepare("INSERT INTO notifications (channel, subject, body, sent_at) VALUES ('log', 'ETL seed completed', ?, ?)").run(summary, new Date().toISOString());
+    ensureSchema(db);
+    if (args.has("--reset")) db.exec(RESET_SQL);
+    const id = runId("SEED");
+    const loaded = runLoad(db, { run_id: id, handover: transformed.handover, tables: transformed.tables, force: args.has("--force") }, { dbPath: config.dbPath, config });
+    const sales = loaded.tables.fact_sales || {};
+    const summary = `run ${id}, batch ${loaded.batch_id}: ${loaded.status}; sales +${sales.inserted || 0} new, ${sales.updated || 0} updated, ${sales.unchanged || 0} unchanged`;
+    db.prepare("INSERT INTO notifications (channel, subject, body, sent_at) VALUES ('log', ?, ?, ?)").run(`ETL seed ${loaded.status.toLowerCase()}`, summary, new Date().toISOString());
 
-    const total = db.prepare("SELECT COUNT(*) AS n FROM transactions").get().n;
+    const total = db.prepare("SELECT COUNT(*) AS n FROM fact_sales").get().n;
     console.log(`Seeded ${config.dbPath}${args.has("--reset") ? " (reset first)" : ""}`);
-    console.log(`  source rows:  ${rows.length} (${path.relative(process.cwd(), config.csvPath)})`);
-    console.log(`  inserted:     ${loaded.inserted}`);
-    console.log(`  duplicates:   ${loaded.skipped_duplicates}`);
-    console.log(`  rejected:     ${csvRejected.length + transformed.rejected.length}`);
-    for (const r of csvRejected) console.log(`    - CSV row ${r.row} ${r.external_id ?? "(no id)"}: ${r.reason} (${r.detail})`);
-    for (const r of transformed.rejected) console.log(`    - row ${r.index} ${r.external_id ?? "(no id)"}: ${r.reason}`);
-    console.log(`  rows in DB:   ${total}`);
+    console.log(`  source:      ${path.relative(process.cwd(), config.csvPath)} (${extracted.rows_read} rows read)`);
+    console.log(`  batch:       ${loaded.batch_id}  window ${extracted.batch_window.start} .. ${extracted.batch_window.end}`);
+    console.log(`  stage 2:     ${transformed.status} (${transformed.records_output} accepted, ${transformed.records_rejected + extracted.rows_rejected} rejected)`);
+    console.log(`  load:        ${loaded.status} / ${loaded.decision ?? "-"}${loaded.reason ? `  (${loaded.reason})` : ""}`);
+    for (const [table, s] of Object.entries(loaded.tables)) {
+      console.log(`    ${table.padEnd(19)} received ${String(s.received).padStart(4)}  inserted ${String(s.inserted).padStart(4)}  updated ${String(s.updated).padStart(3)}  unchanged ${String(s.unchanged).padStart(4)}  rejected ${s.rejected}`);
+    }
+    for (const r of extracted.rejected) console.log(`    - CSV row ${r.row} ${r.external_id ?? "(no id)"}: ${r.reason} (${r.detail})`);
+    for (const r of transformed.rejected) console.log(`    - row ${r.source_row ?? r.index} ${r.external_id ?? "(no id)"}: ${r.reason} (${r.rule_id})`);
+    console.log(`  sales in warehouse: ${total}`);
+    if (loaded.status === "FAILED" || loaded.status === "REJECTED") process.exitCode = 1;
   } finally {
     db.close();
   }
 }
 
-main().catch((err) => {
+try {
+  main();
+} catch (err) {
   console.error(`Seed failed: ${err.message}`);
   process.exit(1);
-});
+}
