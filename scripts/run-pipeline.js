@@ -11,19 +11,20 @@
 //   npm run pipeline -- --input <file.json> --no-load   transform only
 //   npm run pipeline -- --csv data/samples/csv/edge-60pct-bad.csv
 //
-// --input skips the extractor and sends the transactions in a JSON file
-// straight to the transformer. The file is an array of raw transactions or
+// Every source goes through the extractor service, so it is the extractor
+// that stops bad or already loaded data (and its log and TUI row show it):
+// --csv and --input pass the file to POST /extract (it must be under data/).
+// --input reads a JSON file of raw transactions: an array, or
 // { "cases": [ { "case", "expect", "transaction" } ] } where expect is the
-// rejection reason the transformer should give (null for a valid row); with
-// cases the run prints an expected-vs-actual table and exits 1 on a mismatch.
-// --csv reads another CSV with the extractor's own code (gate.js) instead of
-// calling the extractor, so the test CSVs run without changing CSV_PATH.
+// rejection reason the row should get (null for a valid row); with cases the
+// run prints an expected-vs-actual table and exits 1 on a mismatch.
+// --force asks the extractor and the loader to take an already loaded batch.
 //
 // Steps: 1 health, 2 extract, 3 transform (Stage 2 decision), 4 load (pre-load
 // checks, per-table counts, post-load checks, Stage 3 decision), 5 notify,
-// 6 daily report, 7 activity. A batch the extractor blocks stops after step 2.
-// Exit code 1 when the extractor blocked the batch, it FAILED or was
-// REJECTED, or a case did not match.
+// 6 daily report, 7 activity. A batch the extractor stops (REJECTED bad data,
+// DUPLICATE already loaded) ends after step 2. Exit code 1 when the extractor
+// rejected the batch, it FAILED or was REJECTED later, or a case did not match.
 
 "use strict";
 
@@ -134,23 +135,12 @@ function checkCases(cases, transformed) {
 }
 
 async function extractStep() {
-  if (INPUT) {
-    const input = readInput(INPUT);
-    header(2, `Extractor: skipped, using --input ${INPUT}`);
-    console.log(`  ${input.transactions.length} transactions read from the file`);
-    const id = runId("EXT");
-    return { cases: input.cases, extracted: { run_id: id, rows: input.transactions.length, rows_rejected: 0, transactions: input.transactions, rejected: [] } };
-  }
-  if (CSV) {
-    const { extractGated } = require("../services/extractor/gate");
-    header(2, `Extractor: skipped, reading --csv ${CSV} locally`);
-    const extracted = extractGated(path.resolve(process.cwd(), CSV), { since: SINCE, maxRejectRatio: config.maxRejectRatio });
-    console.log(`  ${extracted.rows} rows mapped, ${extracted.rows_rejected} rejected by the CSV parser`);
-    return { cases: null, extracted };
-  }
-  header(2, "Extractor: read the CSV (Stage 1)");
-  const extracted = await call("POST", "extractor", "/extract", SINCE ? { since: SINCE } : {});
-  return { cases: null, extracted };
+  const source = INPUT || CSV;
+  const body = { ...(SINCE ? { since: SINCE } : {}), ...(FORCE ? { force: true } : {}) };
+  if (source) body.file = path.relative(config.projectRoot, path.resolve(process.cwd(), source));
+  header(2, `Extractor: read ${source || "its current source (TUI key v / npm run source)"} (Stage 1)`);
+  const extracted = await call("POST", "extractor", "/extract", body);
+  return { cases: INPUT ? readInput(INPUT).cases : null, extracted };
 }
 
 async function main() {
@@ -169,24 +159,30 @@ async function main() {
       down.push(svc.name);
     }
   }
-  const required = NO_LOAD ? ["transformer"] : ["transformer", "loader", "notifier", "reporter"];
-  if (!INPUT && !CSV) required.unshift("extractor");
+  const required = NO_LOAD ? ["extractor", "transformer"] : ["extractor", "transformer", "loader", "notifier", "reporter"];
   const missing = required.filter((s) => down.includes(s));
   if (missing.length) throw new Error(`not running: ${missing.join(", ")}. Start the stack with npm run tui (a) or .\\start-etl.ps1`);
 
   const { cases, extracted } = await extractStep();
-  if (extracted.batch_id) {
-    console.log(`  extraction run ${extracted.run_id}  status ${extracted.status}`);
-    console.log(`  batch ${extracted.batch_id}  window ${extracted.batch_window.start} .. ${extracted.batch_window.end}`);
-    console.log(`  rows read ${extracted.rows_read}, extracted ${extracted.rows}, rejected ${extracted.rows_rejected}`);
-  }
-  // The extractor's gate (services/extractor/gate.js) stopped a bad dataset:
-  // the transformer, loader and notifier are not called.
-  if (extracted.status === "REJECTED") {
-    const b = extracted.blocked;
-    const reasons = Object.entries(b.reasons || {}).map(([k, v]) => `${k} ${v}`).join(", ");
-    console.log(`\n${RULE}\n BLOCKED  by the extractor: ${b.reason}${reasons ? `\n          ${reasons}` : ""}\n          Nothing was sent to the transformer, loader or notifier.\n${RULE}`);
-    process.exitCode = 1;
+  const n = extracted.counts || {};
+  console.log(`  extraction run ${extracted.run_id}  status ${extracted.status}`);
+  if (extracted.batch_id) console.log(`  batch ${extracted.batch_id}  window ${extracted.batch_window.start} .. ${extracted.batch_window.end}`);
+  console.log(`  ${extracted.rows_read} rows read: ${n.loaded} loaded, ${n.rejected} rejected, ${n.duplicate} duplicate`);
+  printChecks("checks:", (extracted.validation || []).map((c) => ({ severity: "", ...c })));
+  // The extractor stopped the batch (services/extractor/gate.js): the
+  // transformer, loader and notifier are not called.
+  if (extracted.status === "REJECTED" || extracted.status === "DUPLICATE") {
+    if (cases && extracted.blocked && checkCases(cases, { rejected: extracted.blocked.rows })) process.exitCode = 1;
+    let text;
+    if (extracted.status === "REJECTED") {
+      const b = extracted.blocked;
+      const reasons = Object.entries(b.reasons || {}).map(([k, v]) => `${k} ${v}`).join(", ");
+      text = ` REJECTED by the extractor: ${b.reason}${reasons ? `\n          ${reasons}` : ""}`;
+      process.exitCode = 1;
+    } else {
+      text = ` UNCHANGED  batch ${extracted.batch_id} is already ${extracted.duplicate_of.status} (use --force to load it again)`;
+    }
+    console.log(`\n${RULE}\n${text}\n          Nothing was sent to the transformer, loader or notifier.\n${RULE}`);
     return;
   }
 

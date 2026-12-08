@@ -1,24 +1,27 @@
 // Extractor service (port 3001) - POST /extract, GET /health.
 // Contract: docs/http-contract.md section 5.
 //
-// Reads the POS transactions CSV at CSV_PATH (default ./data/transactions.csv),
-// normalizes the rows into the raw Transaction shape, and returns them with
-// the extraction metadata (batch.js): extraction run ID (EXT_...), batch ID
-// and window, counts, timings and validation results.
+//   POST /extract {}                                       the current source: the file picked
+//                                                          with TUI key v / npm run source,
+//                                                          else the POS CSV at CSV_PATH (source.js)
+//   POST /extract { "since": "2026-10-12T00:00:00Z" }      only rows at or after it
+//   POST /extract { "file": "data/samples/csv/clean.csv" } another source under data/
+//                                                          (.csv, or .json raw transactions)
+//   POST /extract { "force": true }                        send an already loaded batch again
 //
-// Bad data stops here (gate.js): a file that cannot be used, a file with no
-// rows, or one where MAX_REJECT_RATIO or more of the rows are bad comes back
-// as status REJECTED with no transactions and a `blocked` reason. The
-// scheduler stops on it, so the transformer, loader and notifier never see
-// the batch; only this service logs it (extract_blocked).
+// The extractor decides what goes on (gate.js). It counts every row as
+// loaded (new, handed on), rejected (bad) or duplicate (repeated, or already
+// in the warehouse), and answers with status:
+//   APPROVED   the batch and its counts; the scheduler sends it on
+//   REJECTED   bad data (`blocked` says why), no transactions
+//   DUPLICATE  this exact batch was already loaded / held / rejected
+//              (`duplicate_of`), no transactions
+// The scheduler stops on REJECTED and DUPLICATE, so the transformer, loader
+// and notifier never see those batches; only this service logs them
+// (extract_blocked, extract_duplicate).
 //
 // The file is read fresh on every request, so rows appended between runs are
-// picked up by the next run. An unchanged file keeps its batch ID, so the
-// loader skips it as a duplicate batch. CSV format: services/extractor/csv.js.
-// In a batch that passes the gate, rows that do not normalize cleanly are
-// passed through and the transformer rejects them with a reason. The one
-// exception is a row with the wrong number of cells: its values cannot be
-// trusted to be in the right columns, so it is returned in `rejected`.
+// picked up by the next run. CSV format: csv.js; JSON: json-source.js.
 
 "use strict";
 
@@ -26,6 +29,8 @@ const path = require("path");
 const { start, sendError } = require("../shared/app");
 const { runId } = require("../shared/ids");
 const { extractGated } = require("./gate");
+const { openLookup } = require("./warehouse");
+const { currentSource, resolveDataFile } = require("./source");
 
 // 2026-10-01T02:54:09.000Z -> 2026-10-01T02:54:09Z (whole seconds only).
 const isoShort = (iso) => iso.replace(/\.000Z$/, "Z");
@@ -35,7 +40,7 @@ start("extractor", (app, ctx) => {
 
   app.post("/extract", async (req, res) => {
     const body = req.body || {};
-    const unknown = Object.keys(body).filter((k) => k !== "since");
+    const unknown = Object.keys(body).filter((k) => !["since", "file", "force"].includes(k));
     if (unknown.length) {
       return sendError(res, 400, "invalid_request", `unknown field(s): ${unknown.join(", ")}`);
     }
@@ -46,32 +51,38 @@ start("extractor", (app, ctx) => {
       }
       since = new Date(body.since).toISOString();
     }
+    if (body.force !== undefined && typeof body.force !== "boolean") return sendError(res, 400, "invalid_request", "force must be true or false");
+    // No file: the source picked with TUI key v / npm run source, else CSV_PATH.
+    const { file, error } = body.file === undefined ? currentSource(config) : resolveDataFile(config, body.file);
+    if (error) return sendError(res, 400, "invalid_request", error);
 
     const now = new Date();
     const id = runId("EXT", now);
+    const lookup = openLookup(config.dbPath);
     try {
-      const batch = extractGated(config.csvPath, { since, now, id, maxRejectRatio: config.maxRejectRatio });
-      const window = batch.batch_window.start ? `${isoShort(batch.batch_window.start)}/${isoShort(batch.batch_window.end)}` : undefined;
+      const batch = extractGated(file, { since, now, id, maxRejectRatio: config.maxRejectRatio, lookup, force: body.force === true });
+      const base = { run_id: id, batch_id: batch.batch_id, file: batch.source_file, ...batch.counts };
       if (batch.status === "REJECTED") {
         const b = batch.blocked;
-        log.warn("extract_blocked", { run_id: id, file: batch.source_file, code: b.code, reason: b.reason, reasons: b.reasons });
+        log.warn("extract_blocked", { ...base, code: b.code, reason: b.reason, reasons: b.reasons });
+      } else if (batch.status === "DUPLICATE") {
+        log.info("extract_duplicate", { ...base, earlier: batch.duplicate_of.status });
       } else {
+        const w = batch.batch_window;
         log.info("extract", {
-          run_id: id,
-          batch_id: batch.batch_id,
-          file: batch.source_file,
-          rows: batch.rows,
-          rejected: batch.rows_rejected,
-          rejected_rows: batch.rejected.slice(0, 20).map((r) => r.row),
+          ...base,
           filtered: batch.rows_filtered || undefined,
-          window,
+          forced: body.force === true || undefined,
+          window: w.start ? `${isoShort(w.start)}/${isoShort(w.end)}` : undefined,
           duration_ms: batch.duration_ms,
         });
       }
       res.json(batch);
     } catch (err) {
-      log.error("extract_failed", { run_id: id, file: path.basename(config.csvPath), message: err.message });
-      sendError(res, 500, "internal_error", `CSV extract failed: ${err.message}`);
+      log.error("extract_failed", { run_id: id, file: path.basename(file), message: err.message });
+      sendError(res, 500, "internal_error", `extract failed: ${err.message}`);
+    } finally {
+      if (lookup) lookup.close();
     }
   });
 });

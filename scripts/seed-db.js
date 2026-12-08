@@ -1,8 +1,9 @@
-// Seeds the warehouse from CSV_PATH without the services running.
+// Seeds the warehouse from the extractor's current source (the file picked
+// with TUI key v / npm run source, else CSV_PATH) without the services running.
 //
-//   npm run db:seed                          load the CSV (skipped if this exact batch is already loaded)
+//   npm run db:seed                          load the CSV (nothing to do if this exact batch is already loaded)
 //   npm run db:seed -- --force               reload the batch anyway (idempotent: rows come back unchanged)
-//   npm run db:seed -- --csv <file>          seed another CSV, e.g. one of data/samples/csv/
+//   npm run db:seed -- --csv <file>          seed another file (.csv or .json) this once
 //   npm run db:reset                         empty the warehouse first, then load the CSV
 //   npm run db:clear                         only empty it (scripts/clear-db.js)
 //
@@ -27,6 +28,8 @@ const path = require("path");
 const config = require("../services/shared/config");
 const { runId } = require("../services/shared/ids");
 const { extractGated } = require("../services/extractor/gate");
+const { openLookup } = require("../services/extractor/warehouse");
+const { currentSource } = require("../services/extractor/source");
 const { transformHandover } = require("../services/transformer/handover");
 const { ensureSchema, openWarehouse } = require("../services/loader/schema");
 const { runLoad } = require("../services/loader/store");
@@ -41,9 +44,10 @@ const list = (obj) => Object.entries(obj || {}).sort((a, b) => b[1] - a[1]).map(
 const day = (iso) => (iso ? iso.slice(0, 10) : "-");
 
 class Blocked extends Error {}
+class NothingToDo extends Error {}
 
 function parseArgs(argv) {
-  const opts = { reset: false, force: false, csv: config.csvPath };
+  const opts = { reset: false, force: false, csv: currentSource(config).file };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--reset") opts.reset = true;
@@ -58,11 +62,23 @@ function parseArgs(argv) {
 
 // Stage 1 and 2 in memory. Throws Blocked when the seed must not touch the database.
 function prepare(opts) {
-  const extracted = extractGated(opts.csv, { maxRejectRatio: config.maxRejectRatio });
+  // --reset empties the warehouse first, so nothing in it counts as loaded.
+  const lookup = opts.reset ? null : openLookup(config.dbPath);
+  let extracted;
+  try {
+    extracted = extractGated(opts.csv, { maxRejectRatio: config.maxRejectRatio, lookup, force: opts.force });
+  } finally {
+    if (lookup) lookup.close();
+  }
+  const n = extracted.counts;
+  const tally = `${n.loaded} loaded, ${n.rejected} rejected, ${n.duplicate} duplicate`;
+  if (extracted.status === "DUPLICATE") {
+    throw new NothingToDo(`Nothing to seed: ${rel(opts.csv)} is batch ${extracted.batch_id}, already ${extracted.duplicate_of.status} (${tally}).\n  --force loads it again.`);
+  }
   if (extracted.status === "REJECTED") {
     const b = extracted.blocked;
     throw new Blocked(
-      [`Seed blocked by the extractor: ${b.reason}`, `  file:    ${rel(opts.csv)}`, ...(b.bad ? [`  reasons: ${list(b.reasons)}`] : [])].join("\n")
+      [`Seed blocked by the extractor: ${b.reason}`, `  file:    ${rel(opts.csv)} (${tally})`, ...(b.bad ? [`  reasons: ${list(b.reasons)}`] : [])].join("\n")
     );
   }
   const transformed = transformHandover(extracted.transactions, {
@@ -86,7 +102,8 @@ function report(opts, { extracted, transformed }, loaded, total) {
   const t = transformed;
   const bad = extracted.rows_rejected + t.records_rejected;
   console.log(`Seeded ${rel(config.dbPath)} from ${rel(opts.csv)}${opts.reset ? " (cleared first)" : ""}`);
-  console.log(`  extract:   ${extracted.rows_read} rows read -> ${loaded.batch_id} (${day(extracted.batch_window.start)} .. ${day(extracted.batch_window.end)})`);
+  const n = extracted.counts;
+  console.log(`  extract:   ${extracted.rows_read} rows read: ${n.loaded} loaded, ${n.rejected} rejected, ${n.duplicate} duplicate -> ${loaded.batch_id} (${day(extracted.batch_window.start)} .. ${day(extracted.batch_window.end)})`);
   console.log(`  stage 2:   ${t.status}, ${t.records_output} accepted, ${bad} rejected${bad ? ` [${list(t.quality.reasons)}]` : ""}`);
   const hint = loaded.status === "SKIPPED" ? " (already loaded; --force reloads it)" : loaded.status === "HELD" ? " (approve or reject it: npm run tui, tab 2, or npm run batch)" : "";
   console.log(`  load:      ${loaded.status}${hint}${loaded.reason && loaded.status !== "SKIPPED" ? `\n             ${loaded.reason}` : ""}`);
@@ -129,6 +146,10 @@ function main() {
 try {
   main();
 } catch (err) {
+  if (err instanceof NothingToDo) {
+    console.log(err.message);
+    process.exit(0);
+  }
   if (err instanceof Blocked) {
     console.error(err.message);
     if (!/Nothing was cleared/.test(err.message)) console.error(`  Nothing was written to ${rel(config.dbPath)}.`);

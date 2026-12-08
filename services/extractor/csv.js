@@ -183,4 +183,4 @@ function filterSince(rows, since) {
   });
 }
 
-module.exports = { REQUIRED_COLUMNS, MAX_ROWS, MAX_FILE_BYTES, parseCsv, csvToRows, readCsvRows, filterSince };
+module.exports = { REQUIRED_COLUMNS, MAX_ROWS, MAX_FILE_BYTES, badFile, parseCsv, csvToRows, readCsvRows, filterSince };

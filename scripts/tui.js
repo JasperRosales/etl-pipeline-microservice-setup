@@ -36,6 +36,7 @@ const { batchesView, checksView, salesView } = require("./tui/view-data");
 const { reviewerName, review } = require("./lib/review");
 const logs = require("./lib/logs");
 const { createLayout, TABS } = require("./tui/layout");
+const { openPicker, pickerView, pickerKey } = require("./tui/view-source");
 
 const { c, ESC } = t;
 const ROOT = config.projectRoot;
@@ -51,7 +52,7 @@ const state = {
   batchSel: 0, // selected batch (Batches and Checks tabs)
   batchId: null, // follows the selected batch when new batches arrive
   rangeIdx: 1, // Sales tab range, index into RANGES
-  sample: -1, // index into sampleCsvs() of the last test CSV run with v
+  picker: null, // { files, sel, top } - the source picker (key v, tui/view-source.js)
   health: {}, // name -> { ok, uptime }
   out: "log", // services tab output pane: "log" (selected service) | "job"
   job: null, // { title, lines, proc, code }
@@ -132,14 +133,6 @@ function runJob(title, args) {
   state.msg = `${title}: running...`;
 }
 
-const SAMPLE_DIR = path.join(ROOT, "data", "samples", "csv");
-const sampleCsvs = () => {
-  try {
-    return fs.readdirSync(SAMPLE_DIR).filter((f) => f.endsWith(".csv")).sort();
-  } catch {
-    return [];
-  }
-};
 const testFiles = () =>
   fs.readdirSync(path.join(ROOT, "test")).filter((f) => f.endsWith(".test.js")).map((f) => path.join("test", f));
 
@@ -195,7 +188,8 @@ function render() {
   const height = Math.max(6, H - top.length - bottom.length);
   const ctx = { state, svc, config, snap: data.snap, range: RANGES[state.rangeIdx], W, height };
   let main;
-  if (state.help) main = helpView(W, height);
+  if (state.picker) main = pickerView(state, config, W, height);
+  else if (state.help) main = helpView(W, height);
   else if (state.tab === "batches") main = batchesView(ctx);
   else if (state.tab === "checks") main = checksView(ctx);
   else if (state.tab === "sales") main = salesView(ctx);
@@ -241,6 +235,10 @@ async function onKey(key) {
   if (quitting) return;
   if (state.prompt) {
     await onPromptKey(key);
+    return render();
+  }
+  if (state.picker) {
+    pickerKey(key, state, config, (rel) => runJob(`pipeline: ${rel}`, ["scripts/run-pipeline.js"]));
     return render();
   }
   if (state.confirm) {
@@ -316,14 +314,9 @@ async function serviceKey(key, name) {
     case "z":
       await svc.stopAll();
       break;
-    case "v": {
-      const files = sampleCsvs();
-      if (!files.length) return void (state.msg = "no test CSVs (run npm run samples)");
-      state.sample = (state.sample + 1) % files.length;
-      const file = files[state.sample];
-      runJob(`csv ${state.sample + 1}/${files.length}: ${file}`, ["scripts/run-pipeline.js", "--csv", path.join("data", "samples", "csv", file)]);
+    case "v":
+      openPicker(state, config);
       break;
-    }
     case "b":
       runJob("pipeline (bad data)", ["scripts/run-pipeline.js", "--input", "data/samples/bad-transactions.json"]);
       break;

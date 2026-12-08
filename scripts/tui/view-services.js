@@ -6,14 +6,21 @@
 const path = require("path");
 const { c, ANSI, accent, box, tail, wrap, short, spin, fmtUptime, ago, status } = require("./term");
 const { formatEvent } = require("../../services/shared/log-format");
+const { currentSource } = require("../../services/extractor/source");
 
 const shortBatch = (id) => (id ? `…${String(id).slice(-6)}` : "");
+// The extractor's counts: "410 loaded · 2 rejected · 0 duplicate".
+const tally = (e, color = true) => {
+  const paint = (n, fn) => (color && n ? fn(String(n)) : String(n ?? 0));
+  return `${paint(e.loaded ?? e.rows, c.green)} loaded · ${paint(e.rejected, c.red)} rejected · ${paint(e.duplicate, c.yellow)} duplicate`;
+};
 
 // Turns a service's latest work event (logs/<service>.jsonl) into a short
 // indicator: what it produced the last time it was called.
 const INDICATORS = {
-  extract: (e) => `${e.rows} rows${e.rejected ? ` · ${c.yellow(`${e.rejected} rej`)}` : ""} · batch ${shortBatch(e.batch_id)}`,
-  extract_blocked: (e) => c.red(`✗ blocked: ${short(e.reason || e.code || "", 30)}`),
+  extract: (e) => `${tally(e)} · batch ${shortBatch(e.batch_id)}`,
+  extract_blocked: (e) => `${c.red("✗ REJECTED")} · ${tally(e)}`,
+  extract_duplicate: (e) => c.dim(`= ${tally(e, false)} · ${(e.earlier || "").toLowerCase()} …${String(e.batch_id).slice(-6)}`),
   extract_failed: (e) => c.red(`✗ cannot read source: ${short(e.message || "", 24)}`),
   transform: (e) => `${e.rows_in}→${e.rows_out}${e.rejected ? ` · ${c.yellow(`${e.rejected} rej`)}` : ""} · ${status(e.status)}`,
   load: (e) =>
@@ -106,7 +113,10 @@ function servicesView({ state, svc, config, W, height }) {
     const wide = W >= 70;
     return `${name} ${dot} ${wide ? `${port} ` : ""}${c.dim(fmtUptime(h.uptime).padEnd(5))} ${indicator(config.logDir, n)}`;
   });
-  const top = box("Services", c.dim(`review ≥${Math.round(config.reviewRejectRatio * 100)}% · reject ≥${Math.round(config.maxRejectRatio * 100)}% bad rows`), rows, W);
+  // The file the extractor reads (key v): highlighted when it is not CSV_PATH.
+  const src = currentSource(config);
+  const srcText = src.chosen ? c.yellow(`source ${src.rel.replace(/^data\//, "")}`) : c.dim(`source ${src.rel.replace(/^data\//, "")}`);
+  const top = box("Services", `${srcText}${c.dim(` · review ≥${Math.round(config.reviewRejectRatio * 100)}% · reject ≥${Math.round(config.maxRejectRatio * 100)}%`)}`, rows, W);
 
   const selName = svc.SERVICES[state.sel];
   const selPid = pids[selName];

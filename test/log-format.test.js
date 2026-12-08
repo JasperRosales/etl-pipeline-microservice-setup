@@ -16,12 +16,16 @@ const line = (e) => formatEvent({ ts: at(12, 21, 30), level: "info", ...e }, { w
 
 test("pipeline events read as one sentence with the ids and counts that matter", () => {
   assert.equal(
-    line({ event: "extract", file: "transactions.csv", rows: 410, rejected: 0, batch_id: "BATCH_20261207_c65d539105", duration_ms: 18 }),
-    "12:21:30 INFO  extract          transactions.csv: 410 rows -> BATCH_20261207_c65d539105 (18 ms)"
+    line({ event: "extract", file: "transactions.csv", loaded: 410, rejected: 0, duplicate: 0, batch_id: "BATCH_20261207_c65d539105", duration_ms: 18 }),
+    "12:21:30 INFO  extract          transactions.csv: 410 loaded, 0 rejected, 0 duplicate -> BATCH_20261207_c65d539105 (18 ms)"
   );
   assert.equal(
     line({ level: "warn", event: "extract_blocked", file: "bad.csv", reason: "16 of 20 rows are bad (80%; the limit is 60%)", reasons: { invalid_amount: 2, missing_external_id: 3 } }),
-    "12:21:30 WARN  extract_blocked  bad.csv: blocked, 16 of 20 rows are bad (80%; the limit is 60%) [missing_external_id 3, invalid_amount 2]; nothing sent on"
+    "12:21:30 WARN  extract_blocked  bad.csv: REJECTED, 16 of 20 rows are bad (80%; the limit is 60%) [missing_external_id 3, invalid_amount 2]; nothing sent on"
+  );
+  assert.equal(
+    line({ event: "extract_duplicate", file: "transactions.csv", loaded: 0, rejected: 0, duplicate: 410, batch_id: "B", earlier: "SUCCESS" }),
+    "12:21:30 INFO  extract_duplicate transactions.csv: 0 loaded, 0 rejected, 410 duplicate; B is already SUCCESS, nothing sent on"
   );
   assert.equal(
     line({ event: "transform", batch_id: "B", status: "MANUAL_REVIEW", rows_in: 20, rows_out: 16, rejected: 4, reasons: { invalid_amount: 4 }, failed_checks: ["reject_rate_review WARNING"], duration_ms: 3 }),
